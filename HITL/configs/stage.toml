@@ -26,7 +26,7 @@ fence_east = [-6.0, 6.0]
 fence_margin = 1.0
 request_timeout = 0.3
 brake_time = 1.5
-min_battery_pct = 30
+min_battery_pct = 45
 allow_reengage = true
 
 [preflight]

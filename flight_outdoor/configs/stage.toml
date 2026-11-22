@@ -22,7 +22,7 @@ fence_east = [-8.0, 8.0]
 fence_margin = 1.5
 request_timeout = 0.3
 brake_time = 1.5
-min_battery_pct = 35
+min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
 allow_reengage = false
 
 [preflight]
@@ -35,8 +35,8 @@ min_satellites = 10
 min_battery_pct = 90
 
 [tracker]
-down_source = "0"
-front_source = "1"
+down_source = "0"   # USE A STABLE PATH: /dev/v4l/by-id/usb-...-video-index0 (indices can swap on reboot)
+front_source = "1"  # same: by-id path of the front camera
 rotation_deg = 0                # same value verified indoors
 flip = false
 weights = "../../concept_design/models/soccer_yolo.pt"   # replace with real-ball weights

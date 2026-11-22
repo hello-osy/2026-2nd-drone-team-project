@@ -2,6 +2,8 @@
 
 Pixhawk 6C mini + 직접 조립한 기체 + Jetson Orin Nano로 실내에서 비행해요. 단계별 절차와 통과 기준은 **[docs/checklist.md](docs/checklist.md)**에 있어요.
 
+비행 전에 남은 하드웨어 작업 4가지(RC 수신기, Jetson 전원 납땜, TELEM2 통신선, Jetson·카메라 장착)는 **[docs/hardware.md](docs/hardware.md)**를 따라 해요.
+
 [← 프로젝트 README](../README.md) · [이전: HITL](../HITL/README.md) · [다음: 실외 비행](../flight_outdoor/README.md)
 
 ## 실내 비행의 전제
