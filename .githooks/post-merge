@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# git writes checked-out files as writable: make generated/ read-only again.
+ROOT="$(git rev-parse --show-toplevel)"
+[[ -d $ROOT/generated ]] && find "$ROOT/generated" -type f -perm /222 -exec chmod a-w {} + 2>/dev/null
+exit 0

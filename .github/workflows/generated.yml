@@ -1,0 +1,25 @@
+# Rebuild generated/ from the sources (Dafny verify + translate) and require it to be
+# byte-identical to what was committed. Fails on hand edits, stale builds or failed proofs.
+name: generated-check
+on:
+  push:
+  pull_request:
+jobs:
+  rebuild-and-compare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dafny-lang/setup-dafny-action@v1.9.1
+        with:
+          dafny-version: "4.11.0"
+      - name: Build (verify + translate + assemble)
+        run: ./build.sh
+      - name: generated/ must equal the committed version
+        run: |
+          if [ -n "$(git status --porcelain -- generated)" ]; then
+            git status --porcelain -- generated
+            echo "generated/ differs from a fresh build: edit sources and commit ./build.sh output"
+            exit 1
+          fi
+      - name: Manifest and sources
+        run: python3 safety_critical_dafny_NOT_supported/common/scripts/manifest.py verify generated --project .

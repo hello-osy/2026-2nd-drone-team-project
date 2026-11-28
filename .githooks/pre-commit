@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Refuse commits where generated/ was edited by hand or is stale relative to its sources.
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+git diff --cached --name-only | grep -qE '^(generated|safety_critical_dafny_supported|safety_critical_dafny_NOT_supported|not_safety_critical)/|^build\.sh$' || exit 0
+fail() { echo "pre-commit: $*" >&2; echo 'pre-commit: edit the sources, run ./build.sh, then git add generated/' >&2; exit 1; }
+# What is committed must be exactly what is checked: no unstaged or untracked changes in generated/.
+git diff --quiet -- generated || fail 'generated/ has unstaged changes'
+[[ -z $(git ls-files --others --exclude-standard -- generated) ]] || fail 'generated/ has untracked files'
+[[ -d generated && -f generated/MANIFEST.sha256 ]] || fail 'generated/ was never built'
+python3 safety_critical_dafny_NOT_supported/common/scripts/manifest.py verify generated --project . \
+  || fail 'generated/ does not match its manifest or its sources'
