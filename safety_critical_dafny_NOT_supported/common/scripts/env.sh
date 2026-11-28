@@ -10,5 +10,5 @@ export PD_LOGS_DIR="${PD_LOGS_DIR:-$PROJECT/logs/$(basename "$STAGE_DIR")}"
 mkdir -p "$PD_LOGS_DIR"
 if [[ -n ${PD_PYTHON:-} ]]; then PY=$PD_PYTHON
 elif [[ -x $PROJECT/.venv/bin/python ]]; then PY=$PROJECT/.venv/bin/python                     # Jetson
-elif [[ -x $PROJECT/legacy/concept_design/.venv/bin/python ]]; then PY=$PROJECT/legacy/concept_design/.venv/bin/python  # sim PC (until concept_design moves)
+elif [[ -x $PROJECT/not_safety_critical/concept_design/.venv/bin/python ]]; then PY=$PROJECT/not_safety_critical/concept_design/.venv/bin/python  # sim PC
 else PY=python3; fi

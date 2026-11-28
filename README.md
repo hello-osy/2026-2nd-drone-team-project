@@ -14,80 +14,118 @@
 
 하드웨어: Pixhawk 6C mini (PX4 v1.16) + 직접 조립한 쿼드콥터 + Jetson Orin Nano devkit
 
-## 안전 설계: 5단계 제어 우선순위
+## 다층 안전 아키텍처
 
 ```
-L0  물리      RC 킬스위치 · 프롭가드 · 안전거리       ← 소프트웨어와 무관
-L1  조종자    RC 모드 스위치 · 스틱 오버라이드         ← 항상 최우선
-L2  PX4       지오펜스 · 배터리 · RC/offboard 상실 · 속도 상한   (Pixhawk)
-L3  감독자    명령 검증·제한, 이상 시 제동 후 "침묵"   (Jetson, common/pd_safety)
-L4  추적기    YOLO → 속도 "요청"만, MAVLink 접근 불가  (Jetson, common/pd_tracker)
+┌──────────────── Jetson Orin Nano (MC) ────────────────┐
+│ L4  추적기 / 미션    YOLO, 공 추적, 웨이포인트         │  일반 테스트
+│        │ 속도 "요청"만 (UDP, NED)                      │
+│ L3  안전 감독자      판단: Dafny로 증명된 SafetyCore   │  Dafny 형식 검증
+│                      입출력: 손으로 쓴 얇은 Python     │  pytest + 고장 주입
+└────────┬───────────────────────────────────────────────┘
+         │ MAVLink (TELEM2)
+┌────────▼──────── Pixhawk 6C mini (FC) ─────────────────┐
+│ L2  PX4 자체 안전    지오펜스, failsafe, 배터리, 통신 상실 │  params 대조 + SITL/HITL
+│     EKF / PID / 모터 제어                               │
+└────────┬───────────────────────────────────────────────┘
+         ▼ ESC / 모터
+ L1  조종자 RC (Jetson과 무관한 독립 경로)                    RC 오버라이드 시험
+ L0  킬스위치 · 프롭가드 · 안전거리
 ```
 
 **원칙: 위 계층은 요청만 할 수 있고, 아래 계층은 위 계층 없이도 안전해야 한다.**
 
-- 어느 계층이 고장 나도 할 일은 "명령을 멈추는 것" 하나예요. 그러면 바로 아래 계층이 받아서 처리해요.
-- 실기체에서 코드는 **시동·이륙·착륙·모드 변경을 하지 않아요.** 조종자가 Position 모드로 이륙한 뒤 RC 스위치로 OFFBOARD를 켰을 때만 개입해요.
-- 조종자가 스위치를 내리거나 스틱을 움직이면 감독자는 래치를 걸어요. **그 비행에서는 다시 명령을 보내지 않아요.**
-- 비행 범위는 겹겹이 둬요: 감독자 펜스 < PX4 지오펜스 < 실제 공간. 비행 전 점검(`preflight`)이 이 포함 관계를 자동으로 확인해요.
-- 모든 상태 전이와 거절된 명령은 이유와 함께 블랙박스(JSONL)에 남고, PX4 ULog와 시간을 맞춰 볼 수 있어요.
+- Jetson(MC)과 Pixhawk(FC)는 물리적으로 분리돼 있어요. Jetson이 느려지거나 죽어도 Pixhawk는 혼자 비행을 제어하고 failsafe를 실행해요.
+- 실기체에서 코드는 **시동·이륙·착륙·모드 변경을 하지 않아요.** 조종자가 RC 스위치로 OFFBOARD를 켰을 때만 개입해요.
+- 어느 계층이 고장 나도 할 일은 "명령을 멈추는 것" 하나예요. 감독자가 멈추면 setpoint가 끊기고, PX4가 1초 뒤 Hold로 전환해요.
 
-자세한 구조: [common/README.md](common/README.md)
+## Dafny로 증명한 안전 속성
+
+[SafetyCore.dfy](safety_critical_dafny_supported/common/src/pd_core/SafetyCore.dfy)의 `Step`(감독자 한 주기)에 대해 증명했어요.
+
+| 속성 | 증명한 내용 | 위치 |
+|---|---|---|
+| Velocity Limit | 보내는 모든 명령: 수평 속력 ≤ `max_xy_speed`, 수직 ≤ `max_z_speed` | `StepProps` (`VelocityOk`) |
+| Geofence | 바깥 방향 속도는 제동거리(v²/2a)가 소프트 펜스 안에서 끝나도록 제한 | `StepProps` (`GeofenceOk`) |
+| Altitude Limit | 상한 이상에서 상승 명령 없음, 하한 이하에서 하강 명령 없음 | `StepProps` (`AltitudeOk`) |
+| State Transition | 허용된 전이만 발생 (예: ACTIVE→STANDBY, BRAKING→ACTIVE, LATCHED→ACTIVE 불가) | `StepProps` (`Allowed`) |
+| Emergency Latch | 시동이 켜져 있는 동안 LATCHED에서 나오지 않고 아무것도 보내지 않음 | `LatchIsSticky`, `RunLatchHolds` |
+| Command Freshness | ACTIVE에서 보내는 명령은 유효기간 안의 요청에서만 나옴 | `StepProps` |
+| Telemetry Validation | 위치를 쓰는 명령은 신선하고 범위 안인 텔레메트리일 때만 나옴 | `StepProps` (`TelemetryValid`) |
+| Command Arbitration | 안전 조건이 걸리면 요청 내용은 결과에 영향을 주지 못함 | `ArbitrationSafetyWins` |
+| Configuration Validation | 설정값 모순 검사, 감독자 범위가 PX4 한계 안에 들어감 | `ProblemsEmptyIffValid`, `NestedFenceInsideCircle` |
+| Loop Invariant | 감독자 루프를 **임의의 입력 순서**로 돌려도 위 속성이 매 주기 성립 | `SafetyTrace.RunSafe`, `RunLatchHolds` |
+
+**증명하지 않은 것**
+- 실제 기체가 펜스를 넘지 않는다는 것: 관성, 위치 추정 오차, 통신 지연은 PX4 지오펜스(L2)와 시험으로 다뤄요.
+- 실시간성: 시간은 입력값으로만 다루고, 주기와 지연은 [tests/timing](tests/timing/README.md)에서 실험으로 측정해요.
+- 입출력 Python, pymavlink, OS: 얇게 유지하고 시험으로 확인하는 신뢰 기반(TCB)이에요.
+
+## 폴더 구성
+
+| 폴더 | 내용 | 신뢰 근거 |
+|---|---|---|
+| [safety_critical_dafny_supported/](safety_critical_dafny_supported/common/src/pd_core) | `.dfy`만 있음. 감독자 판단 로직과 증명 | Dafny 증명 |
+| [safety_critical_dafny_NOT_supported/](safety_critical_dafny_NOT_supported) | 안전에 중요하지만 증명 불가: Dafny 코어 연결부, MAVLink 송수신, 감독자 루프, preflight, 단계별 설정(`stage.toml`, PX4 params) | 코드 검토 + 테스트 |
+| [not_safety_critical/](not_safety_critical) | 추적기, 영상 송출, 미션, 가상 조종자, 고장 주입 도구, 시뮬레이터 자산, 스크립트, 문서 | 일반 테스트 (틀려도 L3가 막음) |
+| `generated/` | **빌드 결과 (수정 금지)**. 위 세 폴더로 만든 실행본, `legacy/`와 같은 구조 | 해시 목록 + CI |
+| [tests/](tests) | unit, integration, fault_injection, timing, SITL, HITL | – |
+| `legacy/` | Dafny 이전의 Python 구현 (참고용, 수정 안 함) | – |
+| [build.sh](build.sh) | Dafny 증명 → Python 변환 → 조립 → 해시 목록 → 읽기 전용 | – |
+
+**`generated/` 보호 장치**
+1. 파일마다 맨 위에 "수정 금지" 경고 문구
+2. 읽기 전용 권한
+3. 해시 목록 (`MANIFEST.sha256`)
+4. 커밋 훅: 손으로 고쳤거나 오래된 빌드면 커밋 거부
+5. CI: GitHub에서 처음부터 다시 빌드해서 커밋된 것과 비교
+6. 실행 전 검사: 해시가 안 맞으면 어떤 스크립트도 실행 거부
+7. GitHub에서 생성 파일로 표시 (`.gitattributes`)
+8. Claude 편집 차단 (`.claude/settings.json`)
+
+## 작업 흐름
+
+```bash
+./build.sh
+```
+
+```bash
+tests/run.sh
+```
+
+- `build.sh`는 Dafny 4.11.0이 필요해요. 증명이 하나라도 실패하면 아무것도 생성하지 않아요.
+- `tests/run.sh`는 `generated/`를 대상으로 unit, integration, fault_injection, timing 테스트를 돌려요.
+- `main`은 보호돼 있어요. 브랜치에서 작업하고 Pull Request로 합쳐요. CI(증명 + 재빌드 비교 + 테스트)가 통과해야 merge돼요.
 
 ## 단계별 계획
 
-각 단계의 **통과 기준을 만족해야 다음 단계로** 넘어가요. 기준을 통과하지 못하면 이전 단계로 돌아가요.
+각 단계의 **통과 기준을 만족해야 다음 단계로** 넘어가요. 실행은 항상 `generated/<단계>/scripts/`에서 해요.
 
 | # | 단계 | 장소 | 핵심 확인 | 문서 |
 |---|---|---|---|---|
-| 0 | 개념 설계 | PC | 시뮬레이터에서 공 추적 가능성 확인 (완료) | [concept_design](concept_design/README.md) |
-| 1 | **SITL** | PC | 감독자·추적기·미션·고장 주입 전체를 시뮬레이터에서 | [SITL](SITL/README.md) |
-| 2 | **HITL** | PC + Pixhawk + Jetson | 실제 FC 파라미터·실제 Jetson 링크로 같은 시험 | [HITL](HITL/README.md) |
-| 3 | 실내 호버링 | 실내 | 0단계 기체 점검 + Position 모드 1분 안정 호버 | [flight_indoor](flight_indoor/README.md) |
+| 0 | 개념 설계 | PC | 시뮬레이터에서 공 추적 가능성 확인 (완료) | [concept_design](not_safety_critical/concept_design/README.md) |
+| 1 | **SITL** | PC | 감독자·추적기·미션·고장 주입 전체를 시뮬레이터에서 | [SITL](not_safety_critical/SITL/README.md), [tests/SITL](tests/SITL/README.md) |
+| 2 | **HITL** | PC + Pixhawk + Jetson | 실제 FC 파라미터·실제 Jetson 링크로 같은 시험 | [HITL](not_safety_critical/HITL/README.md), [tests/HITL](tests/HITL/README.md) |
+| 3 | 실내 호버링 | 실내 | 하드웨어 통합 + Position 모드 1분 안정 호버 | [flight_indoor](not_safety_critical/flight_indoor/README.md) |
 | 4 | 실내 RC 조종 | 실내 | 수동 비행 숙련, 킬스위치·모드 스위치 | 〃 |
 | 5 | 실내 mission flight & RC 통제권 확인 | 실내 | 웨이포인트 비행 중 RC로 언제든 조종권 회수 | 〃 |
 | 6 | 실내 축구공 추적 비행 | 실내 | 섀도 모드로 방향 검증 → 저속 추적 | 〃 |
 | 7 | 실내 추적 + 실시간 영상 송출 | 실내 | 송출 부하·Wi-Fi 끊김이 비행에 영향 없음 | 〃 |
 | 8 | 실내 제어 계층 테스트 | 실내 | 고장 주입: 각 고장을 정해진 계층이 잡는지 | 〃 |
-| 9 | 실외 호버링 | 실외 | GPS·바람 속 안정 호버, 비행시간 측정 | [flight_outdoor](flight_outdoor/README.md) |
+| 9 | 실외 호버링 | 실외 | GPS·바람 속 안정 호버, 비행시간 측정 | [flight_outdoor](not_safety_critical/flight_outdoor/README.md) |
 | 10 | 실외 RC 조종 | 실외 | 수동 비행, RTL 동작 확인 | 〃 |
 | 11 | 실외 mission flight & RC 통제권 확인 | 실외 | 웨이포인트 + RC 회수 + 지오펜스 | 〃 |
 | 12 | 실외 축구공 추적 비행 | 실외 | 실제 공·잔디에서 추적 | 〃 |
 | 13 | 실외 추적 + 실시간 영상 송출 | 실외 | 중계 품질, 통신 끊김 대응 | 〃 |
 | 14 | 실외 제어 계층 테스트 | 실외 | 고장 주입 최종 확인 | 〃 |
 
-## 폴더 구성
+## 시험 체계
 
-| 폴더 | 내용 |
-|---|---|
-| [common/](common/README.md) | 모든 단계가 공유하는 코드: 감독자(L3), 추적기(L4), 비행 전 점검, 미션, 고장 주입, 테스트 |
-| [concept_design/](concept_design/README.md) | 개념 설계 (Gazebo 축구장·공·드론 모델, PX4/Gazebo 설치). SITL이 이 자산을 재사용 |
-| [SITL/](SITL/README.md) | 1단계: PX4 SITL + Gazebo |
-| [HITL/](HITL/README.md) | 2단계: Jetson-in-the-loop, Pixhawk HITL |
-| [flight_indoor/](flight_indoor/README.md) | 3–8단계: 실내 비행 설정·체크리스트 |
-| [flight_outdoor/](flight_outdoor/README.md) | 9–14단계: 실외 비행 설정·체크리스트 |
-
-각 단계 폴더의 구조는 같아요.
-
-- `configs/stage.toml`: 그 단계의 제한값(속도·펜스·고도), 연결 포트, 카메라, 미션
-- `configs/px4-*.params`: 그 단계에서 Pixhawk가 가져야 할 파라미터 (preflight가 대조)
-- `scripts/*.sh`: 실행 스크립트
-- `logs/`: 블랙박스 로그 (git 제외)
-
-**안전 코드는 `common/` 한 곳에만 있어요.** SITL에서 검증한 바로 그 코드가 실외에서도 돌고, 단계마다 바뀌는 것은 설정 파일뿐이에요.
-
-## 빠른 시작 (SITL)
-
-```bash
-bash concept_design/setup.sh
-```
-
-```bash
-bash SITL/scripts/setup.sh
-```
-
-```bash
-bash SITL/scripts/test.sh
-```
-
-이후 실행 순서는 [SITL/README.md](SITL/README.md)를 보세요.
+| 도구 | 목적 | 위치 |
+|---|---|---|
+| Dafny | 감독자 논리의 안전성 증명 | `./build.sh` (CI에서도 실행) |
+| unit | 컴파일된 코어를 무작위 수만 주기로 재확인, 단위 변환, 설정 파일 | [tests/unit](tests/unit) |
+| integration | 가짜 PX4 ↔ 실제 감독자 프로세스 종단 시험 | [tests/integration](tests/integration) |
+| fault_injection | 요청자 정지·종료, 이상 요청, 조종자 개입, heartbeat·위치 상실, 펜스, 배터리, 감독자 종료 | [tests/fault_injection](tests/fault_injection) |
+| timing | setpoint 주기, stress-ng 부하, cyclictest | [tests/timing](tests/timing/README.md) |
+| SITL / HITL | 실제 PX4 failsafe까지 포함한 절차 시험 | [tests/SITL](tests/SITL/README.md), [tests/HITL](tests/HITL/README.md) |

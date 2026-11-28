@@ -1,0 +1,58 @@
+# Indoor flight: Pixhawk 6C mini + Jetson Orin Nano (TELEM2). No GPS indoors:
+# position comes from optical flow + rangefinder (see px4-indoor.params). Without a valid
+# local position preflight says NO-GO and the supervisor never consents to OFFBOARD.
+# All arming / takeoff / landing / mode changes: the human pilot with the RC transmitter.
+[stage]
+name = "flight_indoor"
+allow_sim_pilot = false
+
+[link]                          # check: ls -l /dev/ttyTHS* /dev/ttyUSB*
+connection = "/dev/ttyTHS1"
+baud = 921600
+
+[limits]                        # tight: small room, people close by
+max_xy_speed = 0.3
+max_xy_accel = 0.5
+max_z_speed = 0.3
+alt_target = 1.5
+alt_min = 1.0
+alt_max = 2.0
+alt_margin = 0.4
+fence_north = [-2.5, 2.5]       # measure the room: hard fence >= 1.5 m from any wall/person
+fence_east = [-2.5, 2.5]
+fence_margin = 0.7
+request_timeout = 0.3
+brake_time = 1.5
+min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
+allow_reengage = false
+
+[preflight]
+params_file = "px4-indoor.params"
+required = true                 # supervisor refuses to start without a fresh GO
+max_age_s = 900
+require_rc = true
+require_gps = false
+min_battery_pct = 90
+
+[tracker]
+down_source = "0"   # USE A STABLE PATH: /dev/v4l/by-id/usb-...-video-index0 (indices can swap on reboot)
+front_source = "1"  # same: by-id path of the front camera
+rotation_deg = 0                # VERIFY in shadow mode: arrow must point at the ball
+flip = false
+weights = "../../concept_design/models/soccer_yolo.pt"   # sim-trained: retrain on the real ball
+device = "cuda:0"
+imgsz = 320
+conf = 0.35
+hfov_rad = 1.2                  # set to the real lens FOV (radians)
+gain = 0.5
+dead_zone = 0.15
+max_detection_age = 0.5
+search_timeout = 8.0
+web_bind = "0.0.0.0"            # view from the laptop on the same Wi-Fi
+web_port = 8080
+
+[mission]
+waypoints = [[0, 0, 1.5], [1.0, 0, 1.5], [1.0, 1.0, 1.5], [0, 1.0, 1.5], [0, 0, 1.5]]
+speed = 0.2
+accept_radius = 0.2
+hold_s = 3.0

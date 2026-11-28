@@ -1,0 +1,57 @@
+# SITL: PX4 SITL + Gazebo soccer world (concept_design assets) on the sim PC.
+[stage]
+name = "SITL"
+allow_sim_pilot = true          # sim_pilot.py may arm / take off / switch modes
+
+[link]                          # supervisor <-> PX4 onboard MAVLink port
+connection = "udpin:0.0.0.0:14540"
+
+[sim_pilot]                     # also used by fault_inject --observer
+connection = "udpin:0.0.0.0:14550"
+takeoff_alt = 4.0
+
+[limits]                        # L3 supervisor (see common/src/pd_safety/config.py)
+max_xy_speed = 0.7
+max_xy_accel = 1.0
+max_z_speed = 0.4
+alt_target = 4.0
+alt_min = 2.0
+alt_max = 6.0
+alt_margin = 0.7
+fence_north = [-8.0, 8.0]
+fence_east = [-12.0, 12.0]
+fence_margin = 1.0
+request_timeout = 0.3
+brake_time = 1.5
+min_battery_pct = 45
+allow_reengage = true           # SITL convenience: fault tests re-engage automatically
+
+[preflight]
+params_file = "px4-sitl.params"
+required = false
+require_rc = false              # SITL has no RC receiver
+require_gps = true
+min_satellites = 6
+min_battery_pct = 60
+
+[tracker]
+down_source = "ros:/pd/down/image"
+front_source = "ros:/pd/front/image"
+rotation_deg = 0
+weights = "../../concept_design/models/soccer_yolo.pt"   # relative to this file
+device = "cpu"
+imgsz = 320
+conf = 0.25
+hfov_rad = 1.2
+gain = 0.65
+dead_zone = 0.15                # central 30 % keep zone
+max_detection_age = 0.8
+search_timeout = 12.0
+web_bind = "127.0.0.1"
+web_port = 8080
+
+[mission]                       # [north, east, alt] m from home
+waypoints = [[0, 0, 4], [4, 0, 4], [4, 6, 4], [0, 6, 4], [0, 0, 4]]
+speed = 0.5
+accept_radius = 0.3
+hold_s = 2.0
