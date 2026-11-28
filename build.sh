@@ -30,7 +30,7 @@ EXCLUDES=(--exclude '__pycache__/' --exclude '*.pyc' --exclude '.venv/' --exclud
           --exclude '.DS_Store')
 
 die() { echo "build.sh: $*" >&2; exit 1; }
-for d in "$V" "$T" "$N"; do [[ -d $d ]] || die "missing source folder $d/"; done
+mkdir -p "$V" "$T" "$N"   # git does not keep empty folders: a missing source folder means "empty"
 [[ -f $MANIFEST_TOOL ]] || die "missing $MANIFEST_TOOL"
 
 # Install the versioned git hooks once per clone.
