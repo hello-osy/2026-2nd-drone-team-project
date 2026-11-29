@@ -9,6 +9,11 @@ COM_OF_LOSS_T      1.0     # s without setpoints -> failsafe
 COM_OBL_RC_ACT     5       # offboard loss action: 5 = Hold
 NAV_DLL_ACT        0       # GCS link loss: disabled (no QGC in SITL)
 
+# --- L1: RC loss (fault_inject rc_loss emulates the receiver with MAVLink MANUAL_CONTROL) ---
+COM_RC_LOSS_T      0.5
+NAV_RCL_ACT        2       # Return, as outdoors
+COM_RCL_EXCEPT     0       # OFFBOARD is not exempt
+
 # --- L2: geofence (outer shell, must contain the supervisor fence) ---
 GF_ACTION          3       # 3 = Return
 GF_MAX_HOR_DIST    20

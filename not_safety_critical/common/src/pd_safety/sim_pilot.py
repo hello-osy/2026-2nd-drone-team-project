@@ -28,9 +28,19 @@ def connect(stage, override=None):
     return link
 
 
+def gcs_heartbeat(link, _last=[0.0]):
+    """Act as a ground station: PX4 refuses to arm ("No connection to the ground control
+    station") until it has received GCS heartbeats."""
+    now = time.monotonic()
+    if now - _last[0] >= 0.5:
+        link.mav.heartbeat_send(m.MAV_TYPE_GCS, m.MAV_AUTOPILOT_INVALID, 0, 0, m.MAV_STATE_ACTIVE)
+        _last[0] = now
+
+
 def wait_for(link, predicate, timeout, what):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
+        gcs_heartbeat(link)
         link.poll()
         link.maintain()
         if predicate(link.vehicle()):
@@ -47,6 +57,11 @@ def run(link, action, alt):
         if v.in_air:
             print('already in air')
             return True
+        end = time.monotonic() + 2.0              # let PX4 register this GCS before arming
+        while time.monotonic() < end:
+            gcs_heartbeat(link)
+            link.poll()
+            time.sleep(0.05)
         link.arm(True)
         result = link.wait_ack(m.MAV_CMD_COMPONENT_ARM_DISARM)
         print(f'arm ack={result}')

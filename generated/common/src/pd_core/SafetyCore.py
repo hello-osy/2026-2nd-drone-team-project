@@ -37,12 +37,16 @@ class default__:
         return ((((L).fenceNLo) <= ((v).posN)) and (((v).posN) <= ((L).fenceNHi))) and ((((L).fenceELo) <= ((v).posE)) and (((v).posE) <= ((L).fenceEHi)))
 
     @staticmethod
+    def BatteryOk(v, L):
+        return (not((v).batteryWarn)) and ((((v).batteryPct) >= ((L).minBatteryPct) if ((0) <= ((v).batteryPct)) and (((0) <= ((v).batteryAge)) and (((v).batteryAge) <= ((L).batteryTimeout))) else not((L).requireBattery)))
+
+    @staticmethod
     def Health(v, L):
         if not(default__.TelemetryValid(v, L)):
             return Option_Some(HealthProblem_PosInvalid())
         elif not((v).inAir):
             return Option_Some(HealthProblem_NotInAir())
-        elif (((v).batteryPct) >= (0)) and (((v).batteryPct) < ((L).minBatteryPct)):
+        elif not(default__.BatteryOk(v, L)):
             return Option_Some(HealthProblem_BatteryLow())
         elif not(default__.InsideHardFence(v, L)):
             return Option_Some(HealthProblem_OutsideFence())
@@ -70,6 +74,10 @@ class default__:
     @staticmethod
     def IsZeroMotion(c):
         return ((((c).vn) == (0)) and (((c).ve) == (0))) and (((c).vd) == (0))
+
+    @staticmethod
+    def ActiveHealthy(v, L):
+        return ((((((((v).offboard) and (default__.TelemetryValid(v, L))) and ((v).inAir)) and (not((v).batteryWarn))) and ((((v).batteryPct) >= ((L).minBatteryPct) if ((0) <= ((v).batteryPct)) and (((0) <= ((v).batteryAge)) and (((v).batteryAge) <= ((L).batteryTimeout))) else not((L).requireBattery)))) and ((((L).fenceNLo) <= ((v).posN)) and (((v).posN) <= ((L).fenceNHi)))) and ((((L).fenceELo) <= ((v).posE)) and (((v).posE) <= ((L).fenceEHi)))) and (((((L).altMin) - ((L).altMargin)) <= ((v).alt)) and (((v).alt) <= (((L).altMax) + ((L).altMargin))))
 
     @staticmethod
     def SafeOut(o, v, L):
@@ -720,18 +728,18 @@ class Reason_Reengage(Reason, NamedTuple('Reengage', [])):
 class Vehicle:
     @classmethod
     def default(cls, ):
-        return lambda: Vehicle_Vehicle(int(0), int(0), False, False, False, False, int(0), int(0), int(0), int(0), int(0), int(0), int(0))
+        return lambda: Vehicle_Vehicle(int(0), int(0), False, False, False, False, int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), False)
     def __ne__(self, __o: object) -> bool:
         return not self.__eq__(__o)
     @property
     def is_Vehicle(self) -> bool:
         return isinstance(self, Vehicle_Vehicle)
 
-class Vehicle_Vehicle(Vehicle, NamedTuple('Vehicle', [('heartbeatAge', Any), ('posAge', Any), ('homeKnown', Any), ('armed', Any), ('inAir', Any), ('offboard', Any), ('posN', Any), ('posE', Any), ('alt', Any), ('velN', Any), ('velE', Any), ('yaw', Any), ('batteryPct', Any)])):
+class Vehicle_Vehicle(Vehicle, NamedTuple('Vehicle', [('heartbeatAge', Any), ('posAge', Any), ('homeKnown', Any), ('armed', Any), ('inAir', Any), ('offboard', Any), ('posN', Any), ('posE', Any), ('alt', Any), ('velN', Any), ('velE', Any), ('yaw', Any), ('batteryPct', Any), ('batteryAge', Any), ('batteryWarn', Any)])):
     def __dafnystr__(self) -> str:
-        return f'SafetyCore.Vehicle.Vehicle({_dafny.string_of(self.heartbeatAge)}, {_dafny.string_of(self.posAge)}, {_dafny.string_of(self.homeKnown)}, {_dafny.string_of(self.armed)}, {_dafny.string_of(self.inAir)}, {_dafny.string_of(self.offboard)}, {_dafny.string_of(self.posN)}, {_dafny.string_of(self.posE)}, {_dafny.string_of(self.alt)}, {_dafny.string_of(self.velN)}, {_dafny.string_of(self.velE)}, {_dafny.string_of(self.yaw)}, {_dafny.string_of(self.batteryPct)})'
+        return f'SafetyCore.Vehicle.Vehicle({_dafny.string_of(self.heartbeatAge)}, {_dafny.string_of(self.posAge)}, {_dafny.string_of(self.homeKnown)}, {_dafny.string_of(self.armed)}, {_dafny.string_of(self.inAir)}, {_dafny.string_of(self.offboard)}, {_dafny.string_of(self.posN)}, {_dafny.string_of(self.posE)}, {_dafny.string_of(self.alt)}, {_dafny.string_of(self.velN)}, {_dafny.string_of(self.velE)}, {_dafny.string_of(self.yaw)}, {_dafny.string_of(self.batteryPct)}, {_dafny.string_of(self.batteryAge)}, {_dafny.string_of(self.batteryWarn)})'
     def __eq__(self, __o: object) -> bool:
-        return isinstance(__o, Vehicle_Vehicle) and self.heartbeatAge == __o.heartbeatAge and self.posAge == __o.posAge and self.homeKnown == __o.homeKnown and self.armed == __o.armed and self.inAir == __o.inAir and self.offboard == __o.offboard and self.posN == __o.posN and self.posE == __o.posE and self.alt == __o.alt and self.velN == __o.velN and self.velE == __o.velE and self.yaw == __o.yaw and self.batteryPct == __o.batteryPct
+        return isinstance(__o, Vehicle_Vehicle) and self.heartbeatAge == __o.heartbeatAge and self.posAge == __o.posAge and self.homeKnown == __o.homeKnown and self.armed == __o.armed and self.inAir == __o.inAir and self.offboard == __o.offboard and self.posN == __o.posN and self.posE == __o.posE and self.alt == __o.alt and self.velN == __o.velN and self.velE == __o.velE and self.yaw == __o.yaw and self.batteryPct == __o.batteryPct and self.batteryAge == __o.batteryAge and self.batteryWarn == __o.batteryWarn
     def __hash__(self) -> int:
         return super().__hash__()
 

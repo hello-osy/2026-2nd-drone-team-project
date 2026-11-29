@@ -18,12 +18,14 @@ if str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 
 import _dafny            # noqa: E402  (Dafny runtime, generated)
+import GnssGate          # noqa: E402
 import SafetyConfig      # noqa: E402
 import SafetyCore        # noqa: E402
 
 UNKNOWN_AGE_MS = 10 ** 9
 _C = SafetyCore.default__
 _CFG = SafetyConfig.default__
+_G = GnssGate.default__
 
 
 def mm(x):
@@ -48,7 +50,8 @@ def to_limits(l):
         mm(l.fence_margin),
         mm(l.request_timeout), mm(l.telemetry_timeout), mm(l.heartbeat_timeout), mm(l.brake_time),
         int(round(1000.0 / l.rate_hz)), int(round(l.min_battery_pct)),
-        bool(l.allow_reengage), mm(l.reengage_delay))
+        bool(l.allow_reengage), mm(l.reengage_delay),
+        bool(l.require_battery), mm(l.battery_timeout))
 
 
 def config_problems(l):
@@ -68,10 +71,38 @@ def to_vehicle(v):
     nums = (v.pos_n, v.pos_e, v.alt, v.vel_n, v.vel_e, v.yaw)
     pos_age = age_ms(v.pos_age) if finite(*nums) else UNKNOWN_AGE_MS
     n, e, a, vn, ve, yaw = (mm(x) if finite(x) else 0 for x in nums)
-    bat = int(v.battery_pct) if finite(v.battery_pct) else -1
+    bat = int(v.battery_pct) if finite(v.battery_pct) and v.battery_pct >= 0 else -1
     return SafetyCore.Vehicle_Vehicle(
         age_ms(v.heartbeat_age), pos_age, bool(v.home_known), bool(v.armed), bool(v.in_air),
-        v.mode == 'OFFBOARD', n, e, a, vn, ve, yaw, bat)
+        v.mode == 'OFFBOARD', n, e, a, vn, ve, yaw, bat, age_ms(v.battery_age),
+        v.battery_warn is True)
+
+
+# ---------------------------------------------------------------- GNSS gate
+UNKNOWN_ACC_MM = 10 ** 9
+
+
+def to_gnss(v):
+    """messages.Vehicle GPS fields -> GnssGate.Gnss (unknown/non-finite -> invalid)."""
+    def acc(x):
+        return mm(x) if finite(x) and x >= 0 else UNKNOWN_ACC_MM
+    fix = v.gps_fix if isinstance(v.gps_fix, int) and not isinstance(v.gps_fix, bool) else 0
+    sats = v.satellites if isinstance(v.satellites, int) and not isinstance(v.satellites, bool) else 0
+    return GnssGate.Gnss_Gnss(fix, sats, acc(v.gps_h_acc), acc(v.gps_v_acc), age_ms(v.gps_age))
+
+
+def to_gnss_limits(g):
+    """config.GnssLimits (SI) -> GnssGate.GnssLimits (ints)."""
+    return GnssGate.GnssLimits_GnssLimits(bool(g.required), int(g.min_fix_type), int(g.min_satellites),
+                                          mm(g.max_h_acc), mm(g.max_v_acc), mm(g.max_age))
+
+
+def gnss_problems(g):
+    return [type(p).__name__.split('_', 1)[1] for p in _G.GnssProblems(to_gnss_limits(g))]
+
+
+def gnss_ok(v, g):
+    return bool(_G.GnssOk(to_gnss(v), to_gnss_limits(g)))
 
 
 def to_request(r):
@@ -91,9 +122,13 @@ def init():
     return _C.Init()
 
 
-def step(state, now_s, v, req, core_limits):
-    """One supervisor cycle. Returns (new_state, out). core_limits from to_limits()."""
-    return _C.Step(state, mm(now_s), to_vehicle(v), to_request(req), core_limits)
+def step(state, now_s, v, req, core_limits, gnss_limits=None):
+    """One supervisor cycle. Returns (new_state, out). core_limits from to_limits(),
+    gnss_limits from to_gnss_limits() (None: no GNSS gate, same as required = false)."""
+    if gnss_limits is None:
+        return _C.Step(state, mm(now_s), to_vehicle(v), to_request(req), core_limits)
+    return _G.StepG(state, mm(now_s), to_vehicle(v), to_gnss(v), to_request(req), core_limits,
+                    gnss_limits)
 
 
 def phase_name(phase):

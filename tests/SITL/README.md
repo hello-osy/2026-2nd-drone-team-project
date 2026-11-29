@@ -15,6 +15,10 @@ bash tests/SITL/run_faults.sh
 | `pilot_override` | L3 (Dafny: Emergency Latch) | 즉시 LATCHED, 이후 송신 0 |
 | `tracker_freeze` / `tracker_kill` | L3 (Dafny: Command Freshness) → L2 | BRAKING → LATCHED → PX4 Hold |
 | `supervisor_kill` (따로 실행) | L2 PX4 `COM_OF_LOSS_T` | 1 s 후 Hold |
+| `supervisor_freeze` (따로 실행) | L2 `COM_OF_LOSS_T`, 재개 후 L3 | 멈춘 동안 PX4 Hold, 다시 살아나도 움직이는 명령 없음 |
+| `gps_loss` (따로 실행, 시뮬레이션 전용) | L3 GNSS 게이트 (Dafny `GnssGate`) → L2 | 시뮬레이터 GPS를 no fix로(`SIM_GPS_USED=0`, gz SITL은 PX4 failure injection이 GPS를 지원하지 않음) → 감독자 BRAKING/LATCHED, PX4도 OFFBOARD를 벗어남, 끝나면 복구 |
+| `rc_loss` (마지막에, 시뮬레이터 재시작, 시뮬레이션 전용) | L1/L2 PX4 `COM_RC_LOSS_T`, `NAV_RCL_ACT` | MAVLink MANUAL_CONTROL로 RC를 흉내 낸 뒤 끊음 → PX4 Return, 감독자 LATCHED·침묵 |
+| `kill_switch` (마지막에, 시뮬레이터 재시작, 시뮬레이션 전용) | L0/L1 강제 disarm | 감독자 즉시 DISARMED, 아무것도 안 보냄 |
 | PX4 셸 `failure gps off` | L2 PX4 failsafe | PX4 failsafe, 감독자 LATCHED |
 
 **통과 기준**

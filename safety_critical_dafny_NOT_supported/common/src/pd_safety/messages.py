@@ -29,8 +29,13 @@ class Vehicle:
     vel_d: float = 0.0
     yaw: float = 0.0                  # rad
     battery_pct: Optional[float] = None
+    battery_age: float = math.inf     # s since the last battery report
+    battery_warn: bool = False        # PX4 charge_state LOW or worse
     gps_fix: int = 0
     satellites: int = 0
+    gps_h_acc: float = math.inf       # m, reported horizontal accuracy (inf = unknown)
+    gps_v_acc: float = math.inf       # m
+    gps_age: float = math.inf         # s since the last GPS_RAW_INT
     rc_ok: Optional[bool] = None
 
     def summary(self):
@@ -58,7 +63,22 @@ class Request:
 
     @classmethod
     def parse(cls, data):
+        """bytes -> Request, or ValueError for anything malformed (never another exception:
+        fuzzing found `"seq": Infinity` -> OverflowError and deeply nested JSON -> RecursionError)."""
+        try:
+            return cls._parse(data)
+        except (KeyError, TypeError, OverflowError, RecursionError, AttributeError) as exc:
+            raise ValueError(f'malformed request ({type(exc).__name__}): {str(exc)[:80]}') from None
+
+    @classmethod
+    def _parse(cls, data):
+        if len(data) > 4096:
+            raise ValueError('request too large')
         d = json.loads(data.decode())
+        if not isinstance(d, dict):
+            raise ValueError('request must be a JSON object')
+        if isinstance(d.get('seq'), bool) or not isinstance(d.get('seq'), int):
+            raise ValueError('seq must be an integer')
         req = cls(seq=int(d['seq']), stamp=float(d['stamp']), source=str(d['source'])[:32],
                   frame=str(d['frame']), vx=float(d['vx']), vy=float(d['vy']),
                   alt=None if d.get('alt') is None else float(d['alt']),

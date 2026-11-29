@@ -118,6 +118,11 @@ bash generated/flight_indoor/scripts/faults.sh
 | `pilot_override` | 조종자가 Position으로 → 즉시 LATCHED | 자동 |
 | `tracker_freeze`, `tracker_kill` | BRAKING → LATCHED → PX4 Hold | 자동 + QGC 모드 확인 |
 | `supervisor_kill` (따로 실행) | 1초 후 PX4 Hold | QGC 모드 확인 + ULog |
+| `supervisor_freeze` (따로 실행) | 1초 후 PX4 Hold, 재개 후에도 명령 없음 | QGC 모드 확인 + ULog |
+
+`gps_loss`, `rc_loss`, `kill_switch`는 SITL에서만 자동으로 시험해요. 실기체에서는 비행 전에 **프롭을 분리하고** 벤치에서 PX4 쪽만 확인해요.
+- 시동 상태에서 조종기를 끄면 QGC에 RC 상실 failsafe(`NAV_RCL_ACT`)가 0.5초(`COM_RC_LOSS_T`) 안에 뜨는지
+- 시동 상태에서 킬스위치(`RC_MAP_KILL_SW`)를 올리면 모터 출력이 즉시 0이 되는지 (PX4 킬스위치는 시동을 바로 끄지 않고 출력만 끊어요. SITL의 `kill_switch`는 그보다 강한 공중 강제 disarm이에요)
 
 추가로 수동으로 시험해요 (낮은 고도, 조종자 대기).
 

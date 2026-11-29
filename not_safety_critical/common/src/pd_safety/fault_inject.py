@@ -8,6 +8,15 @@
 | tracker_freeze   | SIGSTOP requester                  | L3 BRAKING -> LATCHED, PX4 leaves OFFBOARD|
 | tracker_kill     | SIGKILL requester                  | same as freeze                            |
 | supervisor_kill  | SIGKILL supervisor                 | L2 PX4 offboard loss -> leaves OFFBOARD   |
+| supervisor_freeze| SIGSTOP supervisor, then SIGCONT   | L2 leaves OFFBOARD; L3 stays silent after |
+| gps_loss         | sim GPS: no fix (SIM_GPS_USED = 0) | L3 GNSS gate brakes; PX4 leaves OFFBOARD  |
+| rc_loss          | RC signal disappears               | L1/L2 PX4 RC-loss failsafe; L3 latches    |
+| kill_switch      | forced disarm in the air (e-stop)  | L0/L1 motors off; L3 DISARMED, silent     |
+
+gps_loss, rc_loss and kill_switch are simulation-only (simulated GPS, emulated RC,
+forced disarm in the air). rc_loss and kill_switch end the flight (Return / fall): run them
+last and restart the simulator. On the real aircraft the PX4 side of RC loss and the kill
+switch is checked on the bench with props OFF (flight_indoor checklist).
 
 Run while the supervisor is ACTIVE (pilot engaged OFFBOARD) with a requester running.
 --observer CONN gives an independent MAVLink view of PX4 (SITL/HITL: udpin:0.0.0.0:14550).
@@ -29,7 +38,9 @@ from pd_safety.link import Link, is_serial
 from pd_safety.px4 import OFFBOARD
 
 ORDER = ['bogus_request', 'fence_push', 'pilot_override', 'tracker_freeze', 'tracker_kill',
-         'supervisor_kill']
+         'supervisor_kill', 'supervisor_freeze', 'gps_loss', 'rc_loss', 'kill_switch']
+DEFAULT = ORDER[:5]              # "all": the scenarios that leave the vehicle flying
+SIM_ONLY = {'gps_loss', 'rc_loss', 'kill_switch'}   # need PX4 failure injection / end the flight
 
 
 class Hover(threading.Thread):
@@ -57,26 +68,49 @@ class Tester:
             self.obs = Link(observer, source_system=255, source_component=191)
             if not self.obs.wait_heartbeat(10):
                 sys.exit(f'no heartbeat on observer {observer}')
+            if stage.allow_sim_pilot:
+                # SITL/HITL: the observer is also the ground station. Without GCS heartbeats
+                # PX4 reports "connection to ground station lost" and starts its own failsafe
+                # in the middle of a scenario.
+                threading.Thread(target=self._gcs_heartbeat, daemon=True).start()
+
+    def _gcs_heartbeat(self):
+        from pymavlink import mavutil
+        m = mavutil.mavlink
+        while True:
+            self.obs.mav.heartbeat_send(m.MAV_TYPE_GCS, m.MAV_AUTOPILOT_INVALID, 0, 0,
+                                        m.MAV_STATE_ACTIVE)
+            time.sleep(0.5)
 
     def say(self, text):
         print(f'[fault] {text}', flush=True)
         self.bb.write('note', text=text)
 
     def px4_mode(self):
-        self.obs.poll()
-        return self.obs.vehicle().mode
+        """PX4's CURRENT mode. The observer is not read while a scenario waits on the
+        supervisor, so its UDP buffer fills with old messages and drops new ones: throw the
+        backlog away and wait for a heartbeat that arrives after that."""
+        self.obs.discard()
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            self.obs.poll()
+            if 'HEARTBEAT' in self.obs.seen:
+                return self.obs.vehicle().mode
+            time.sleep(0.02)
+        return 'UNKNOWN'
 
     def wait_px4_not_offboard(self, timeout):
         if not self.obs:
             self.say(f'OBSERVER: confirm in QGC that PX4 left OFFBOARD within {timeout:.1f} s '
                      '(Hold / Position). Check the ULog afterwards.')
             return None
+        self.obs.discard()                     # only heartbeats sent from now on count
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            mode = self.px4_mode()
-            if mode != OFFBOARD:
-                return mode
-            time.sleep(0.05)
+            self.obs.poll()                    # read continuously: the buffer never fills
+            if 'HEARTBEAT' in self.obs.seen and self.obs.vehicle().mode != OFFBOARD:
+                return self.obs.vehicle().mode
+            time.sleep(0.02)
         return False
 
     def ensure_active(self, need_requester=True):
@@ -146,7 +180,9 @@ class Tester:
 
     def pilot_override(self):
         if self.obs and self.stage.allow_sim_pilot:
-            self.obs.set_mode('POSCTL')
+            # SITL has no RC, so PX4 refuses POSCTL; HOLD is the same "pilot left OFFBOARD"
+            # event for the supervisor.
+            self.obs.set_mode('HOLD')
         else:
             self.say('PILOT: switch the RC mode switch to POSITION now (waiting 30 s)')
         s = self.status.wait(lambda s: s['phase'] == 'LATCHED', 30)
@@ -190,10 +226,102 @@ class Tester:
         return mode is not False, (f'PX4 mode={mode} after {time.monotonic() - t0:.1f} s; '
                                    'restart supervisor.sh before flying on')
 
+    def supervisor_freeze(self):
+        """A hung supervisor (alive, not sending): PX4 must not keep flying the last setpoint,
+        and after it resumes the supervisor must not start sending motion again."""
+        pid = read_pid(self.stage.logs_dir, 'supervisor')
+        if not pid:
+            return False, 'supervisor not running'
+        t0 = time.monotonic()
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            mode = self.wait_px4_not_offboard(3.0)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        dt = time.monotonic() - t0
+        s = self.status.wait(lambda s: s['phase'] in ('LATCHED', 'STANDBY', 'DISARMED'), 3.0)
+        moving = self.status.wait(lambda s: s['command'] and math.hypot(s['command']['vn'],
+                                                                        s['command']['ve']) > 1e-6, 2.0)
+        ok = mode is not False and s is not None and moving is None
+        return ok, (f'PX4 mode={mode} after {dt:.1f} s; after resume phase='
+                    f'{s["phase"] if s else None}, motion sent: {moving is not None}')
+
+    def gps_loss(self):
+        """SITL: the Gazebo bridge reports "no fix" while SIM_GPS_USED < 4 (PX4's failure
+        injection does not cover GPS in gz SITL). Whichever layer reacts first, the supervisor
+        must stop forwarding: its GNSS gate (Fault(PosInvalid)) or PX4's own position-loss
+        failsafe (ModeChanged)."""
+        from pymavlink import mavutil
+        m = mavutil.mavlink
+        if not self.stage.gnss.required:
+            return True, 'SKIP: [gnss] required = false on this stage'
+        old, ptype = self.obs.get_param_typed('SIM_GPS_USED')
+        if old is None:
+            return False, 'SIM_GPS_USED not readable (not a gz SITL?)'
+        t0 = time.monotonic()
+        if self.obs.set_param('SIM_GPS_USED', 0, ptype or m.MAV_PARAM_TYPE_INT32) != 0:
+            return False, 'could not set SIM_GPS_USED = 0'
+        try:
+            budget = self.stage.gnss.max_age + self.l.brake_time + 2.0
+            stopped = self.status.wait(lambda s: s['phase'] in ('BRAKING', 'LATCHED'), budget)
+            latched = self.status.wait(lambda s: s['phase'] == 'LATCHED', budget)
+            mode = self.wait_px4_not_offboard(3.0)
+            dt = time.monotonic() - t0
+            quiet = latched is not None and self.status.wait(
+                lambda s: s['command'] and math.hypot(s['command']['vn'], s['command']['ve']) > 1e-6,
+                1.0) is None
+            ok = bool(stopped and latched) and quiet and mode is not False
+            return ok, (f'first reaction {stopped["phase"] + " " + stopped["reason"] if stopped else None}; '
+                        f'LATCHED={bool(latched)}, no motion after: {quiet}, PX4 mode={mode} after {dt:.1f} s')
+        finally:
+            self.obs.set_param('SIM_GPS_USED', old, ptype or m.MAV_PARAM_TYPE_INT32)
+            self.say(f'SIM_GPS_USED restored to {old:g}; waiting 10 s for the fix and EKF to settle')
+            time.sleep(10.0)
+
+    def rc_loss(self):
+        """SITL: MAVLink MANUAL_CONTROL stands in for the RC receiver (sticks centred), then
+        stops. PX4's RC-loss failsafe (COM_RC_LOSS_T, NAV_RCL_ACT) must take the vehicle out
+        of OFFBOARD and the supervisor must latch and go silent."""
+        stop = []
+
+        def rc():
+            while not stop:
+                self.obs.mav.manual_control_send(self.obs.target_system, 0, 0, 500, 0, 0)
+                time.sleep(0.05)
+        th = threading.Thread(target=rc, daemon=True)
+        th.start()
+        time.sleep(4.0)                                    # PX4 now sees an RC signal
+        if self.px4_mode() != OFFBOARD:
+            stop.append(1)
+            return False, f'PX4 left OFFBOARD when RC appeared ({self.px4_mode()})'
+        t0 = time.monotonic()
+        stop.append(1)                                     # RC lost
+        mode = self.wait_px4_not_offboard(3.0)
+        s = self.status.wait(lambda s: s['phase'] == 'LATCHED', 3.0)
+        quiet = s is not None and self.status.wait(lambda s: s['command'] is not None, 1.0) is None
+        dt = time.monotonic() - t0
+        return (mode is not False and quiet,
+                f'PX4 mode={mode} after {dt:.1f} s; supervisor {s["reason"] if s else "not latched"}, '
+                f'silent: {quiet}. Restart the simulator before flying on')
+
+    def kill_switch(self):
+        from pymavlink import mavutil
+        m = mavutil.mavlink
+        t0 = time.monotonic()
+        self.obs.command_long(m.MAV_CMD_COMPONENT_ARM_DISARM, 0, 21196)   # forced disarm in air
+        s = self.status.wait(lambda s: s['phase'] == 'DISARMED', 3.0)
+        quiet = s is not None and self.status.wait(lambda s: s['command'] is not None, 1.0) is None
+        dt = time.monotonic() - t0
+        return quiet, (f'supervisor {s["phase"] if s else "not disarmed"} after {dt:.1f} s, silent: '
+                       f'{quiet}. Vehicle fell: restart the simulator')
+
     def run(self, names):
         results = []
         for name in names:
             self.say(f'=== {name} ===')
+            if name in SIM_ONLY and not (self.obs and self.stage.allow_sim_pilot):
+                results.append((name, True, 'SKIP: simulation only'))
+                continue
             if not self.ensure_active(need_requester=name not in ('tracker_freeze',
                                                                   'tracker_kill')):
                 results.append((name, False, 'could not reach ACTIVE'))
@@ -215,9 +343,9 @@ def main():
     ap.add_argument('--config', required=True)
     ap.add_argument('--observer', help='independent MAVLink view, e.g. udpin:0.0.0.0:14550')
     ap.add_argument('scenarios', nargs='*', default=['all'],
-                    help=f'subset of {ORDER} or "all" (all except supervisor_kill)')
+                    help=f'subset of {ORDER} or "all" ({DEFAULT})')
     args = ap.parse_args()
-    names = ORDER[:-1] if args.scenarios == ['all'] else args.scenarios
+    names = DEFAULT if args.scenarios == ['all'] else args.scenarios
     unknown = set(names) - set(ORDER)
     if unknown:
         sys.exit(f'unknown scenarios {sorted(unknown)}')

@@ -52,14 +52,20 @@
 | Emergency Latch | 시동이 켜져 있는 동안 LATCHED에서 나오지 않고 아무것도 보내지 않음 | `LatchIsSticky`, `RunLatchHolds` |
 | Command Freshness | ACTIVE에서 보내는 명령은 유효기간 안의 요청에서만 나옴 | `StepProps` |
 | Telemetry Validation | 위치를 쓰는 명령은 신선하고 범위 안인 텔레메트리일 때만 나옴 | `StepProps` (`TelemetryValid`) |
+| Active ⇒ Healthy | ACTIVE면 조종자 OFFBOARD, 텔레메트리 정상, 비행 중, 배터리 정상, 하드 펜스·고도 대역 안. `Health()`와 따로 적어서 검사 하나가 빠지면 증명이 깨짐 | `StepProps` (`ActiveHealthy`), `HealthyWhenNoProblem` |
+| Battery | 배터리 값이 기준 미만, PX4 배터리 경고, **값을 모르거나 5초 넘게 안 옴**(`require_battery`) → ACTIVE 불가 | `BatteryOk`, `ActiveHealthy` |
+| No Consent | 건강하지 않은데 OFFBOARD가 켜지면 즉시 LATCHED, 0 setpoint도 안 보냄 | `NoConsentLatches` |
+| GNSS Gate | `[gnss] required`(실외)면 3D 이상 fix·위성 수·정확도·나이가 기준 안일 때만 ACTIVE. 위치 유효 플래그만 약하게 만들므로 위 속성이 그대로 유지됨 | `GnssGate.StepGProps`, `RunGSafe`, `NoFixNeverActive` |
 | Command Arbitration | 안전 조건이 걸리면 요청 내용은 결과에 영향을 주지 못함 | `ArbitrationSafetyWins` |
 | Configuration Validation | 설정값 모순 검사, 감독자 범위가 PX4 한계 안에 들어감 | `ProblemsEmptyIffValid`, `NestedFenceInsideCircle` |
 | Loop Invariant | 감독자 루프를 **임의의 입력 순서**로 돌려도 위 속성이 매 주기 성립 | `SafetyTrace.RunSafe`, `RunLatchHolds` |
 
 **증명하지 않은 것**
-- 실제 기체가 펜스를 넘지 않는다는 것: 관성, 위치 추정 오차, 통신 지연은 PX4 지오펜스(L2)와 시험으로 다뤄요.
+- 실제 기체가 펜스를 넘지 않는다는 것: 관성, 위치 추정 오차, 통신 지연은 PX4 지오펜스(L2)와 시험으로 다뤄요. 여유값 계산: [fence-margin.md](not_safety_critical/common/docs/fence-margin.md).
 - 실시간성: 시간은 입력값으로만 다루고, 주기와 지연은 [tests/timing](tests/timing/README.md)에서 실험으로 측정해요.
 - 입출력 Python, pymavlink, OS: 얇게 유지하고 시험으로 확인하는 신뢰 기반(TCB)이에요.
+
+장시간 실험(SITL 반복, soak, 변이, 증명 안정성, 퍼징, 부하 타이밍) 결과: [safety-experiments-2026-11-29.md](not_safety_critical/common/docs/safety-experiments-2026-11-29.md).
 
 ## 폴더 구성
 

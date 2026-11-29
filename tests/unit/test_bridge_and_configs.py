@@ -9,7 +9,7 @@ GEN = REPO / 'generated'
 sys.path.insert(0, str(GEN / 'common' / 'src'))
 
 from pd_safety import core                              # noqa: E402
-from pd_safety.config import Limits, load_stage         # noqa: E402
+from pd_safety.config import GnssLimits, Limits, load_gnss, load_limits, load_stage  # noqa: E402
 from pd_safety.messages import Request, Vehicle         # noqa: E402
 from pd_safety.preflight import check_value, parse_params  # noqa: E402
 from pd_safety.px4 import decode_mode, encode_mode      # noqa: E402
@@ -22,10 +22,12 @@ STAGES = sorted(GEN.glob('*/configs/stage*.toml'))
 class Bridge(unittest.TestCase):
     def test_vehicle_conversion(self):
         v = Vehicle(heartbeat_age=0.1, pos_age=0.05, home_known=True, armed=True, in_air=True,
-                    mode='OFFBOARD', pos_n=1.2345, pos_e=-2.0, alt=4.0, yaw=0.5, battery_pct=77)
+                    mode='OFFBOARD', pos_n=1.2345, pos_e=-2.0, alt=4.0, yaw=0.5, battery_pct=77,
+                    battery_age=0.25)
         c = core.to_vehicle(v)
-        self.assertEqual((c.heartbeatAge, c.posAge, c.posN, c.posE, c.alt, c.yaw, c.batteryPct),
-                         (100, 50, 1234, -2000, 4000, 500, 77))
+        self.assertEqual((c.heartbeatAge, c.posAge, c.posN, c.posE, c.alt, c.yaw, c.batteryPct,
+                          c.batteryAge, c.batteryWarn),
+                         (100, 50, 1234, -2000, 4000, 500, 77, 250, False))
         self.assertTrue(c.offboard)
         self.assertFalse(core.to_vehicle(Vehicle(mode='POSCTL')).offboard)
 
@@ -34,6 +36,64 @@ class Bridge(unittest.TestCase):
         self.assertEqual(core.to_vehicle(v).posAge, core.UNKNOWN_AGE_MS)
         self.assertEqual(core.to_vehicle(Vehicle()).heartbeatAge, core.UNKNOWN_AGE_MS)
         self.assertEqual(core.to_vehicle(Vehicle(battery_pct=None)).batteryPct, -1)
+        self.assertEqual(core.to_vehicle(Vehicle(battery_pct=math.nan)).batteryPct, -1)
+        self.assertEqual(core.to_vehicle(Vehicle()).batteryAge, core.UNKNOWN_AGE_MS)
+        self.assertFalse(core.to_vehicle(Vehicle(battery_warn=1)).batteryWarn)   # only True counts
+
+    def test_battery_unknown_stale_or_warning_brakes(self):
+        """require_battery (default): no battery data, stale data or a PX4 warning -> never ACTIVE."""
+        L = core.to_limits(Limits())
+        good = dict(heartbeat_age=0.1, pos_age=0.05, home_known=True, armed=True, in_air=True,
+                    mode='OFFBOARD', alt=4.0, battery_pct=80, battery_age=0.5)
+        cases = {'ok': {}, 'unknown': {'battery_pct': None}, 'stale': {'battery_age': 6.0},
+                 'never': {'battery_age': math.inf}, 'warn': {'battery_warn': True},
+                 'low': {'battery_pct': 20}}
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                req = Request(1, 9.99, 't', 'ned', 0.1, 0.0)
+                s, o = core.step(core.init(), 10.0, Vehicle(**{**good, **change}), req, L)
+                phase = core.phase_name(o.phase)
+                self.assertEqual(phase, 'ACTIVE' if name == 'ok' else 'LATCHED', (name, phase))
+        lax = core.to_limits(Limits(require_battery=False))
+        s, o = core.step(core.init(), 10.0, Vehicle(**{**good, 'battery_pct': None}),
+                         Request(1, 9.99, 't', 'ned', 0.1, 0.0), lax)
+        self.assertEqual(core.phase_name(o.phase), 'ACTIVE')
+
+    def test_gnss_conversion_and_gate(self):
+        g = core.to_gnss(Vehicle(gps_fix=3, satellites=12, gps_h_acc=0.8, gps_v_acc=1.5, gps_age=0.2))
+        self.assertEqual((g.fixType, g.numSv, g.hAcc, g.vAcc, g.age), (3, 12, 800, 1500, 200))
+        u = core.to_gnss(Vehicle(gps_fix=3.0, satellites=True, gps_h_acc=math.nan, gps_v_acc=-1))
+        self.assertEqual((u.fixType, u.numSv, u.hAcc, u.vAcc, u.age),
+                         (0, 0, core.UNKNOWN_ACC_MM, core.UNKNOWN_ACC_MM, core.UNKNOWN_AGE_MS))
+        G = GnssLimits(required=True, min_satellites=10, max_h_acc=1.5)
+        good = Vehicle(gps_fix=3, satellites=12, gps_h_acc=0.8, gps_v_acc=1.5, gps_age=0.2)
+        self.assertTrue(core.gnss_ok(good, G))
+        for change in ({'gps_fix': 2}, {'gps_fix': 7}, {'satellites': 9}, {'gps_h_acc': 1.6},
+                       {'gps_v_acc': 4.1}, {'gps_age': 1.1}, {'gps_h_acc': math.inf}):
+            with self.subTest(change=change):
+                bad = Vehicle(**{**good.__dict__, **change})
+                self.assertFalse(core.gnss_ok(bad, G))
+        # ACTIVE only with a good fix when required; the same vehicle flies when not required
+        L = core.to_limits(Limits())
+        v = dict(heartbeat_age=0.1, pos_age=0.05, home_known=True, armed=True, in_air=True,
+                 mode='OFFBOARD', alt=4.0, battery_pct=80, battery_age=0.5)
+        req = Request(1, 9.99, 't', 'ned', 0.1, 0.0)
+        for veh, gl, want in ((Vehicle(**v, **{k: good.__dict__[k] for k in ('gps_fix', 'satellites', 'gps_h_acc', 'gps_v_acc', 'gps_age')}), G, 'ACTIVE'),
+                              (Vehicle(**v), G, 'LATCHED'),
+                              (Vehicle(**v), GnssLimits(), 'ACTIVE')):
+            s, o = core.step(core.init(), 10.0, veh, req, L, core.to_gnss_limits(gl))
+            self.assertEqual(core.phase_name(o.phase), want)
+
+    def test_bad_gnss_config_refused(self):
+        self.assertEqual(load_gnss({}), GnssLimits())
+        for bad in ({'min_fix_type': 2}, {'min_satellites': 3}, {'max_h_acc': 0}, {'max_age': -1},
+                    {'required': 'yes'}, {'min_satellites': 8.5}, {'max_v_acc': float('inf')},
+                    {'bogus': 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_gnss(bad)
+        for bad in ({'require_battery': 1}, {'battery_timeout': 0}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_limits(bad)
 
     def test_config_problems_come_from_core(self):
         self.assertEqual(core.config_problems(Limits()), [])
@@ -85,6 +145,22 @@ class Configs(unittest.TestCase):
                     self.assertTrue(stage.preflight.get('required'))
                     self.assertTrue(stage.preflight.get('require_rc', True))
                     self.assertFalse(stage.limits.allow_reengage)
+                    self.assertTrue(stage.limits.require_battery)
+                    self.assertEqual(stage.gnss.required, stage.name == 'flight_outdoor')
+
+    def test_fence_margin_budget(self):
+        """fence_margin >= e_pos + v*t_lat + k*v^2/(2a) on real-flight stages
+        (derivation and measured k: not_safety_critical/common/docs/fence-margin.md)."""
+        indoor_flow_error, t_lat, k = 0.30, 0.15, 2.0
+        for path in STAGES:
+            stage = load_stage(path)
+            if not stage.name.startswith('flight_'):
+                continue
+            l = stage.limits
+            e_pos = stage.gnss.max_h_acc if stage.gnss.required else indoor_flow_error
+            need = e_pos + l.max_xy_speed * t_lat + k * l.max_xy_speed ** 2 / (2 * l.max_xy_accel)
+            with self.subTest(stage=stage.name):
+                self.assertGreaterEqual(l.fence_margin, need, f'{stage.name}: need {need:.2f} m')
 
     def test_nested_with_own_params(self):
         """Each stage's supervisor envelope fits inside the PX4 limits in its params file."""
@@ -111,6 +187,33 @@ class Helpers(unittest.TestCase):
                     b'not json']:
             with self.assertRaises((ValueError, KeyError)):
                 Request.parse(bad)
+
+    def test_request_parse_only_raises_value_error(self):
+        """Found by tests/long/fuzz.py: these used to raise OverflowError / RecursionError,
+        which the supervisor did not catch, so one UDP packet could kill it."""
+        for bad in [b'{"seq":Infinity,"stamp":1,"source":"s","frame":"ned","vx":0,"vy":0}',
+                    b'{"seq":1e400,"stamp":1,"source":"s","frame":"ned","vx":0,"vy":0}',
+                    b'{"seq":NaN,"stamp":1,"source":"s","frame":"ned","vx":0,"vy":0}',
+                    b'{"seq":1.5,"stamp":1,"source":"s","frame":"ned","vx":0,"vy":0}',
+                    b'{"seq":true,"stamp":1,"source":"s","frame":"ned","vx":0,"vy":0}',
+                    b'[' * 4000, b'[1]', b'"str"', b'null', b'\xff\xfe', b'{' * 5000]:
+            with self.subTest(packet=bad[:40]), self.assertRaises(ValueError):
+                Request.parse(bad)
+
+    def test_bad_limits_refused_with_clear_error(self):
+        from pd_safety.config import load_limits
+        for bad in [{'max_xy_speed': math.inf}, {'max_xy_speed': math.nan}, {'rate_hz': 0},
+                    {'fence_north': [1.0]}, {'alt_max': 'high'}]:
+            with self.subTest(limits=bad), self.assertRaises(ValueError):
+                load_limits(bad)
+
+    def test_param_encoding_roundtrip(self):
+        from pymavlink import mavutil
+        from pd_safety.link import decode_param, encode_param
+        m = mavutil.mavlink
+        for value, ptype in [(921600, m.MAV_PARAM_TYPE_INT32), (102, m.MAV_PARAM_TYPE_INT32),
+                             (-1, m.MAV_PARAM_TYPE_INT32), (0.3, m.MAV_PARAM_TYPE_REAL32)]:
+            self.assertAlmostEqual(decode_param(encode_param(value, ptype), ptype), value, places=6)
 
     def test_check_value(self):
         self.assertTrue(check_value(5, '5')[0])

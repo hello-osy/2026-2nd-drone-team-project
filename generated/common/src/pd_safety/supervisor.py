@@ -62,8 +62,8 @@ class RequestInbox:
                 return rejected
             try:
                 req = Request.parse(data)
-            except (ValueError, KeyError, TypeError) as exc:
-                rejected.append(f'malformed: {exc}')
+            except Exception as exc:        # noqa: BLE001 - no packet may ever stop the supervisor
+                rejected.append(f'malformed: {type(exc).__name__}: {str(exc)[:100]}')
                 continue
             if req.seq <= self.last_seq.get(req.source, -1):
                 rejected.append(f'{req.source}: non-increasing seq {req.seq}')
@@ -87,10 +87,11 @@ def main():
 
     limits = stage.limits
     core_limits = core.to_limits(limits)
+    core_gnss = core.to_gnss_limits(stage.gnss)
     bb = Blackbox(stage.logs_dir, 'supervisor')
     write_pid(stage.logs_dir, 'supervisor')
     bb.write('config', stage=stage.name, path=str(stage.path), limits=limits.__dict__,
-             link=stage.link)
+             gnss=stage.gnss.__dict__, link=stage.link)
     link = open_link(stage, args.connection)
     inbox = RequestInbox(stage.udp['request_port'])
     out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -102,24 +103,35 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.append('SIGTERM'))
     print(f'[supervisor] stage={stage.name} link={args.connection or stage.link["connection"]} '
           f'max_xy={limits.max_xy_speed} fence N{limits.fence_north} E{limits.fence_east} '
-          f'alt[{limits.alt_min},{limits.alt_max}] (decisions: Dafny SafetyCore.Step)', flush=True)
+          f'alt[{limits.alt_min},{limits.alt_max}] gnss={"required" if stage.gnss.required else "off"} '
+          f'(decisions: Dafny GnssGate.StepG -> SafetyCore.Step)', flush=True)
 
     period = 1.0 / limits.rate_hz
     next_t = time.monotonic()
+    last_cycle = next_t
     last_snapshot, sent = 0.0, 0
     last_phase, last_reason = None, None
     try:
         while not stop:
             # ---- read (clock AFTER receiving, so no message looks like it is from the future)
+            gap = time.monotonic() - last_cycle
+            if gap > limits.telemetry_timeout:
+                # Blind for longer than our own freshness limit (process paused, overloaded):
+                # what is queued is the OLDEST state (the full UDP buffer dropped the newest),
+                # so forget it; the core then sees no fresh link and latches if it was active.
+                link.discard()
+                bb.write('stall', gap_s=round(gap, 3))
+                print(f'[supervisor] loop stalled {gap:.2f} s: queued telemetry discarded', flush=True)
             link.poll()
             for r in inbox.drain():
                 bb.write('reject', reason=r)
             now = time.monotonic()
+            last_cycle = now
             link.maintain(now)
             v = link.vehicle(now)
             req = inbox.latest
             # ---- decide (verified)
-            state, out = core.step(state, now, v, req, core_limits)
+            state, out = core.step(state, now, v, req, core_limits, core_gnss)
             # ---- act
             cmd = core.command_si(out.cmd)
             if cmd:

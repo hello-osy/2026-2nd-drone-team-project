@@ -21,11 +21,16 @@ alt_max = 2.0
 alt_margin = 0.4
 fence_north = [-2.5, 2.5]       # measure the room: hard fence >= 1.5 m from any wall/person
 fence_east = [-2.5, 2.5]
-fence_margin = 0.7
+fence_margin = 0.7               # >= flow error + latency + overshoot: docs/fence-margin.md
 request_timeout = 0.3
 brake_time = 1.5
 min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
 allow_reengage = false
+require_battery = true          # unknown/stale battery data -> brake
+battery_timeout = 5.0
+
+[gnss]                          # indoor: no GPS, position from optical flow
+required = false
 
 [preflight]
 params_file = "px4-indoor.params"

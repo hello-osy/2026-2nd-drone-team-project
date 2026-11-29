@@ -29,6 +29,14 @@ brake_time = 1.5
 min_battery_pct = 45
 allow_reengage = true
 
+[gnss]                          # GnssGate.dfy: ACTIVE only with a good, fresh GPS fix
+required = true
+min_fix_type = 3
+min_satellites = 6
+max_h_acc = 1.0                 # m (GPS_RAW_INT h_acc); PX4 SITL reports 0.9
+max_v_acc = 2.5                 # PX4 SITL reports 1.78
+max_age = 1.0
+
 [preflight]
 params_file = "../../SITL/configs/px4-sitl.params"   # PX4 is the SITL instance
 required = false

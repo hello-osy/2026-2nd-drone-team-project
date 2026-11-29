@@ -4,6 +4,7 @@
 Parsing is trusted Python; whether the limits are consistent is decided by the verified core
 (SafetyConfig.Problems via core.config_problems).
 """
+import math
 import os
 import sys
 from dataclasses import dataclass, fields
@@ -36,6 +37,19 @@ class Limits:
     min_battery_pct: float = 30.0  # below -> brake and hand back to pilot / PX4
     allow_reengage: bool = False   # pilot may re-enter OFFBOARD after a latch
     reengage_delay: float = 3.0
+    require_battery: bool = True   # unknown or stale battery data -> brake (never fly blind)
+    battery_timeout: float = 5.0   # s, older battery report -> unknown
+
+
+@dataclass(frozen=True)
+class GnssLimits:
+    """GNSS quality gate (GnssGate.dfy). required = false: GNSS is not used (indoor)."""
+    required: bool = False
+    min_fix_type: int = 3          # GPS_RAW_INT fix_type: 3 = 3D
+    min_satellites: int = 8
+    max_h_acc: float = 2.0         # m, GPS_RAW_INT h_acc
+    max_v_acc: float = 4.0         # m, GPS_RAW_INT v_acc
+    max_age: float = 1.0           # s since the last GPS_RAW_INT
 
 
 @dataclass
@@ -45,6 +59,7 @@ class Stage:
     allow_sim_pilot: bool
     link: dict
     limits: Limits
+    gnss: GnssLimits
     udp: dict
     tracker: dict
     preflight: dict
@@ -80,12 +95,45 @@ def load_limits(data):
     for axis in ('fence_north', 'fence_east'):
         if axis in values:
             values[axis] = tuple(float(x) for x in values[axis])
+            if len(values[axis]) != 2:
+                raise ValueError(f'[limits] {axis} needs exactly two numbers [low, high]')
+    for name, value in values.items():
+        nums = value if isinstance(value, tuple) else (value,)
+        if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in nums):
+            raise ValueError(f'[limits] {name} must be a finite number, got {value!r}')
+    for name in ('allow_reengage', 'require_battery'):
+        if name in values and not isinstance(values[name], bool):
+            raise ValueError(f'[limits] {name} must be true or false')
+    if values.get('rate_hz', 1) <= 0:
+        raise ValueError('[limits] rate_hz must be > 0')
     limits = Limits(**values)
     problems = core.config_problems(limits)
     if problems:
         raise ValueError('Invalid [limits] (verified check SafetyConfig.Problems): '
                          + ', '.join(problems))
     return limits
+
+
+def load_gnss(data):
+    from pd_safety import core
+    known = {f.name for f in fields(GnssLimits)}
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f'Unknown [gnss] keys: {sorted(unknown)}')
+    if not isinstance(data.get('required', False), bool):
+        raise ValueError('[gnss] required must be true or false')
+    for name in ('min_fix_type', 'min_satellites'):
+        if name in data and (isinstance(data[name], bool) or not isinstance(data[name], int)):
+            raise ValueError(f'[gnss] {name} must be an integer')
+    for name in ('max_h_acc', 'max_v_acc', 'max_age'):
+        if name in data and (isinstance(data[name], bool) or not isinstance(data[name], (int, float))
+                             or not math.isfinite(data[name])):
+            raise ValueError(f'[gnss] {name} must be a finite number')
+    gnss = GnssLimits(**data)
+    problems = core.gnss_problems(gnss)
+    if problems:
+        raise ValueError('Invalid [gnss] (verified check GnssGate.GnssProblems): ' + ', '.join(problems))
+    return gnss
 
 
 def load_stage(path):
@@ -99,6 +147,7 @@ def load_stage(path):
         allow_sim_pilot=bool(stage.get('allow_sim_pilot', False)),
         link={**LINK_DEFAULTS, **raw.get('link', {})},
         limits=load_limits(raw.get('limits', {})),
+        gnss=load_gnss(raw.get('gnss', {})),
         udp={**UDP_DEFAULTS, **raw.get('udp', {})},
         tracker=raw.get('tracker', {}),
         preflight=raw.get('preflight', {}),

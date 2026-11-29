@@ -1,7 +1,8 @@
 {
   "permissions": {
     "deny": [
-      "Edit(/generated/**)"
+      "Edit(/generated/**)",
+      "Write(/generated/**)"
     ]
   }
 }

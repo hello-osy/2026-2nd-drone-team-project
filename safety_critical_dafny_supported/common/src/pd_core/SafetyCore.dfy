@@ -22,11 +22,14 @@ module SafetyCore {
     | RequestStale | BrakeDone | Reengage
 
   // Raw telemetry as the I/O shell received it. Ages in ms (a huge age = never received).
+  //  batteryPct  : PX4 battery_remaining, < 0 = unknown
+  //  batteryAge  : ms since the last battery report (huge = never)
+  //  batteryWarn : PX4 reports the battery LOW/CRITICAL/EMERGENCY/FAILED/UNHEALTHY
   datatype Vehicle = Vehicle(
     heartbeatAge: int, posAge: int, homeKnown: bool,
     armed: bool, inAir: bool, offboard: bool,
     posN: int, posE: int, alt: int, velN: int, velE: int, yaw: int,
-    batteryPct: int)                       // < 0: unknown
+    batteryPct: int, batteryAge: int, batteryWarn: bool)
 
   // A requester's wish in the local NED frame. stamp: requester clock (same host), ms.
   datatype Request = Request(stamp: int, vn: int, ve: int, alt: Option<int>)
@@ -67,10 +70,18 @@ module SafetyCore {
     L.fenceNLo <= v.posN <= L.fenceNHi && L.fenceELo <= v.posE <= L.fenceEHi
   }
 
+  // Battery known (fresh report, value >= 0): must be above the threshold. Unknown or stale:
+  // acceptable only when the stage does not require battery data. PX4's own warning always wins.
+  predicate BatteryOk(v: Vehicle, L: Limits) {
+    && !v.batteryWarn
+    && if 0 <= v.batteryPct && 0 <= v.batteryAge <= L.batteryTimeout then v.batteryPct >= L.minBatteryPct
+       else !L.requireBattery
+  }
+
   function Health(v: Vehicle, L: Limits): Option<HealthProblem> {
     if !TelemetryValid(v, L) then Some(PosInvalid)
     else if !v.inAir then Some(NotInAir)
-    else if v.batteryPct >= 0 && v.batteryPct < L.minBatteryPct then Some(BatteryLow)
+    else if !BatteryOk(v, L) then Some(BatteryLow)
     else if !InsideHardFence(v, L) then Some(OutsideFence)
     else if !(L.altMin - L.altMargin <= v.alt <= L.altMax + L.altMargin) then Some(AltitudeOutOfBand)
     else None
@@ -98,6 +109,20 @@ module SafetyCore {
   }
 
   predicate IsZeroMotion(c: Command) { c.vn == 0 && c.ve == 0 && c.vd == 0 }
+
+  // Active => Healthy, stated WITHOUT Health() so that a bug inside Health (a dropped check)
+  // breaks the proof instead of silently weakening it: ACTIVE only with the pilot's OFFBOARD,
+  // valid telemetry, in the air, battery acceptable, inside the hard fence and the altitude band.
+  predicate ActiveHealthy(v: Vehicle, L: Limits) {
+    && v.offboard
+    && TelemetryValid(v, L)
+    && v.inAir
+    && !v.batteryWarn
+    && (if 0 <= v.batteryPct && 0 <= v.batteryAge <= L.batteryTimeout then v.batteryPct >= L.minBatteryPct
+        else !L.requireBattery)
+    && L.fenceNLo <= v.posN <= L.fenceNHi && L.fenceELo <= v.posE <= L.fenceEHi
+    && L.altMin - L.altMargin <= v.alt <= L.altMax + L.altMargin
+  }
 
   predicate SafeOut(o: Out, v: Vehicle, L: Limits) {
     o.cmd.Some? ==>
@@ -172,7 +197,9 @@ module SafetyCore {
     Clamp(if r.alt.Some? then r.alt.value else L.altTarget, L.altMin, L.altMax)
   }
 
-  function ComputeCmd(s: State, now: int, v: Vehicle, r: Request, L: Limits, yaw: int): Command
+  // opaque: the step proofs only need ComputeCmdSafe, not the arithmetic inside. Keeping the
+  // body hidden keeps them small, so a broken step rule fails fast instead of timing out.
+  opaque function ComputeCmd(s: State, now: int, v: Vehicle, r: Request, L: Limits, yaw: int): Command
     requires Valid(L)
   {
     var t := LimitNorm(r.vn, r.ve, L.maxXySpeed);                       // 1. speed ceiling
@@ -193,6 +220,7 @@ module SafetyCore {
     ensures var c := ComputeCmd(s, now, v, r, L, yaw);
       VelocityOk(c, L) && GeofenceOk(c, v, L) && AltitudeOk(c, v, L)
   {
+    reveal ComputeCmd();
     var t := LimitNorm(r.vn, r.ve, L.maxXySpeed);
     var dt := if s.hasLast then Clamp(now - s.lastT, 0, 200) else L.periodMs;
     MulNonNeg(L.maxXyAccel, dt);
@@ -280,14 +308,25 @@ module SafetyCore {
   }
 
   // ---------------------------------------------------------------- proofs
+  // Health() finding no problem really means healthy (kept as its own small lemma so that a
+  // check dropped from Health fails here at once instead of inside the big step proofs).
+  lemma HealthyWhenNoProblem(v: Vehicle, L: Limits)
+    requires v.offboard && Health(v, L).None?
+    ensures ActiveHealthy(v, L)
+  {}
+
   lemma StepActiveProps(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L) && s.phase == Active && LinkFresh(v, L)
     ensures var (s2, o) := StepActive(s, now, v, req, L);
       SafeOut(o, v, L) && o.phase == s2.phase && Allowed(Active, s2.phase, L)
       && (o.phase == Active && o.cmd.Some? ==> req.Some? && Fresh(req.value, now, L))
+      && (o.phase == Active ==> ActiveHealthy(v, L))
   {
-    if v.offboard && Health(v, L).None? && req.Some? && Fresh(req.value, now, L) {
-      ComputeCmdSafe(s, now, v, req.value, L, s.yawLock);
+    if v.offboard && Health(v, L).None? {
+      HealthyWhenNoProblem(v, L);
+      if req.Some? && Fresh(req.value, now, L) {
+        ComputeCmdSafe(s, now, v, req.value, L, s.yawLock);
+      }
     }
   }
 
@@ -296,6 +335,7 @@ module SafetyCore {
     ensures var (s2, o) := StepStandby(s, now, v, req, L);
       SafeOut(o, v, L) && o.phase == s2.phase && Allowed(Standby, s2.phase, L)
       && (o.phase == Active && o.cmd.Some? ==> req.Some? && Fresh(req.value, now, L))
+      && (o.phase == Active ==> ActiveHealthy(v, L))
   {
     if v.offboard && Health(v, L).None? {
       StepActiveProps(s.(phase := Active, reason := PilotEngaged, yawLock := v.yaw,
@@ -304,7 +344,7 @@ module SafetyCore {
   }
 
   // Velocity Limit, Geofence, Altitude Limit, Telemetry Validation (every output),
-  // State Transition (only allowed transitions), Command Freshness.
+  // State Transition (only allowed transitions), Command Freshness, Active => Healthy.
   lemma StepProps(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L)
     ensures var (s2, o) := Step(s, now, v, req, L);
@@ -312,6 +352,7 @@ module SafetyCore {
       && o.phase == s2.phase
       && Allowed(s.phase, s2.phase, L)
       && (o.phase == Active && o.cmd.Some? ==> req.Some? && Fresh(req.value, now, L))
+      && (o.phase == Active ==> ActiveHealthy(v, L))
   {
     if LinkFresh(v, L) && v.armed {
       var s1 := if s.phase == Disarmed then s.(phase := Standby, reason := Armed) else s;
@@ -325,6 +366,17 @@ module SafetyCore {
         StepActiveProps(s1, now, v, req, L);
       }
     }
+  }
+
+  // No consent: the pilot (or anything else) puts PX4 in OFFBOARD while the vehicle is not
+  // healthy -> LATCHED at once, nothing sent (not even zero setpoints).
+  lemma NoConsentLatches(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
+    requires Valid(L) && s.phase == Standby && LinkFresh(v, L) && v.armed && v.offboard
+    requires !ActiveHealthy(v, L)
+    ensures Step(s, now, v, req, L).1.phase == Latched
+    ensures Step(s, now, v, req, L).1.cmd.None?
+  {
+    if Health(v, L).None? { HealthyWhenNoProblem(v, L); }
   }
 
   // Emergency Latch: while armed and re-engaging is not configured, LATCHED is never left

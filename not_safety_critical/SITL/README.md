@@ -78,11 +78,15 @@ bash generated/SITL/scripts/faults.sh --observer udpin:0.0.0.0:14550 supervisor_
 | `pilot_override` | POSCTL로 모드 전환 | 즉시 LATCHED + 침묵 |
 | `tracker_freeze` / `tracker_kill` | 추적기 SIGSTOP / SIGKILL | BRAKING → LATCHED, PX4가 OFFBOARD를 벗어남 |
 | `supervisor_kill` | 감독자 SIGKILL | PX4가 `COM_OF_LOSS_T`(1초) 후 Hold로 전환 |
+| `supervisor_freeze` | 감독자 SIGSTOP 후 SIGCONT | PX4 Hold, 재개 후에도 움직이는 명령 없음 |
+| `gps_loss` | 시뮬레이터 GPS no fix (`SIM_GPS_USED=0`) | GNSS 게이트 또는 PX4 위치 상실 failsafe가 먼저 반응, 감독자 LATCHED·침묵. 끝나면 복구 |
+| `rc_loss` | MAVLink로 흉내 낸 RC를 끊음 | PX4 RC 상실 failsafe(Return), 감독자 LATCHED. 끝나면 시뮬레이터 재시작 |
+| `kill_switch` | 공중에서 강제 disarm | 감독자 DISARMED, 침묵. 끝나면 시뮬레이터 재시작 |
 
 - `--observer`는 PX4를 독립적으로 관찰하는 연결이에요. 감독자를 죽이는 시나리오도 이걸로 판정해요.
 - SITL은 `allow_reengage = true`라서 각 시나리오가 끝나면 자동으로 다시 OFFBOARD에 들어가요.
 - `tracker_kill` 후에는 추적기를 다시 켜세요.
-- `supervisor_kill`은 전체 실행(`all`)에 포함되지 않아요. 끝난 뒤 감독자를 다시 켜야 해요.
+- `supervisor_kill`, `supervisor_freeze`, `gps_loss`, `rc_loss`, `kill_switch`는 전체 실행(`all`)에 포함되지 않아요. 이름을 적어서 따로 실행해요. `supervisor_kill` 뒤에는 감독자를, `rc_loss`·`kill_switch` 뒤에는 시뮬레이터를 다시 켜야 해요.
 
 ## 설정
 

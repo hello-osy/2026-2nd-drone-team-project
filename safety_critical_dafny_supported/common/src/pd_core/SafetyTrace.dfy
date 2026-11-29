@@ -41,14 +41,15 @@ module SafetyTrace {
     }
   }
 
-  // Every cycle: velocity/geofence/altitude/telemetry/freshness hold and only allowed
-  // phase transitions happen.
+  // Every cycle: velocity/geofence/altitude/telemetry/freshness hold, ACTIVE only while
+  // healthy, and only allowed phase transitions happen.
   lemma RunSafe(s: State, ins: seq<Input>, L: Limits, k: nat)
     requires Valid(L) && k < |ins|
     ensures var (s2, o) := Run(s, ins, L)[k];
       && SafeOut(o, ins[k].v, L)
       && Allowed(Before(s, ins, L, k).phase, s2.phase, L)
       && (o.phase == Active && o.cmd.Some? ==> ins[k].req.Some? && Fresh(ins[k].req.value, ins[k].now, L))
+      && (o.phase == Active ==> ActiveHealthy(ins[k].v, L))
   {
     RunStep(s, ins, L, k);
     StepProps(Before(s, ins, L, k), ins[k].now, ins[k].v, ins[k].req, L);

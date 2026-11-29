@@ -9,7 +9,8 @@ import threading
 import time
 from pathlib import Path
 
-from pymavlink import mavutil
+os.environ.setdefault('MAVLINK20', '1')     # same protocol as pd_safety (see its __init__)
+from pymavlink import mavutil  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 GEN_SRC = REPO / 'generated' / 'common' / 'src'
@@ -37,6 +38,8 @@ class FakePX4(threading.Thread):
         self.mode, self.armed, self.in_air = POSCTL, True, True
         self.pos = [1.0, 2.0, 4.0]          # north, east, altitude (m)
         self.battery = 80
+        self.battery_on, self.charge_state = True, 1          # 1 = MAV_BATTERY_CHARGE_STATE_OK
+        self.gps_on, self.gps = False, (3, 12, 800, 1200)      # fix, sats, h_acc mm, v_acc mm
         self.heartbeat_on, self.local_on = True, True
         self.lock = threading.Lock()
 
@@ -53,8 +56,13 @@ class FakePX4(threading.Thread):
                 mav.extended_sys_state_send(0, m.MAV_LANDED_STATE_IN_AIR if self.in_air
                                             else m.MAV_LANDED_STATE_ON_GROUND)
                 mav.home_position_send(0, 0, 0, 0.0, 0.0, 0.0, [1, 0, 0, 0], 0, 0, 0)
-                mav.battery_status_send(0, 0, 0, 2500, [16000] + [65535] * 9, -1, -1, -1,
-                                        self.battery)
+                if self.battery_on:
+                    mav.battery_status_send(0, 0, 0, 2500, [16000] + [65535] * 9, -1, -1, -1,
+                                            self.battery, charge_state=self.charge_state)
+                if self.gps_on:
+                    fix, sats, h, v = self.gps
+                    mav.gps_raw_int_send(ms * 1000, fix, 0, 0, 0, 65535, 65535, 0, 0, sats,
+                                         h_acc=h, v_acc=v)
                 last_hb = now
             if self.local_on:
                 n, e, a = self.pos
@@ -100,14 +108,14 @@ min_battery_pct = 30
 class Rig:
     """Fake PX4 + real generated supervisor process + temp stage config and logs."""
 
-    def __init__(self):
+    def __init__(self, extra_toml=''):
         self.tmp = tempfile.TemporaryDirectory()
         self.port, self.req_port = free_port(), free_port()
         self.status_port = free_port()
         cfg = Path(self.tmp.name) / 'stage' / 'configs' / 'stage.toml'
         cfg.parent.mkdir(parents=True)
         cfg.write_text(STAGE_TOML.format(port=self.port, req_port=self.req_port,
-                                         st1=self.status_port, st2=free_port()))
+                                         st1=self.status_port, st2=free_port()) + extra_toml)
         self.cfg, self.logs = cfg, Path(self.tmp.name) / 'logs'
         self.env = {**os.environ, 'PYTHONPATH': str(GEN_SRC), 'PD_LOGS_DIR': str(self.logs),
                     'PYTHONDONTWRITEBYTECODE': '1'}
@@ -116,8 +124,11 @@ class Rig:
 
     def start(self):
         self.fake.start()
+        # stdout to a file, not a pipe: a pipe nobody reads fills up in long runs and blocks
+        self.out_path = Path(self.tmp.name) / 'supervisor.out'
+        self.out_file = self.out_path.open('w')
         self.proc = subprocess.Popen([sys.executable, '-m', 'pd_safety.supervisor', '--config',
-                                      str(self.cfg)], env=self.env, stdout=subprocess.PIPE,
+                                      str(self.cfg)], env=self.env, stdout=self.out_file,
                                      stderr=subprocess.STDOUT, text=True)
         return self
 
@@ -132,7 +143,13 @@ class Rig:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
         if self.proc:
-            out = self.proc.communicate(timeout=10)[0]
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.out_file.close()
+            out = self.out_path.read_text()
         self.tmp.cleanup()
         return out
 

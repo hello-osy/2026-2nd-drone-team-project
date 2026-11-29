@@ -4,20 +4,22 @@ include "MathUtil.dfy"
 module SafetyConfig {
   import opened MathUtil
 
-  // Units: mm, mm/s, mm/s^2, ms, percent. altKpMilli: altitude gain in 1/1000 s^-1.
+  // Units: mm, mm/s, mm/s^2, ms, percent. requireBattery: unknown/stale battery data -> brake.
+  // altKpMilli: altitude gain in 1/1000 s^-1.
   datatype Limits = Limits(
     maxXySpeed: int, maxXyAccel: int, maxZSpeed: int, altKpMilli: int,
     altTarget: int, altMin: int, altMax: int, altMargin: int,
     fenceNLo: int, fenceNHi: int, fenceELo: int, fenceEHi: int, fenceMargin: int,
     requestTimeout: int, telemetryTimeout: int, heartbeatTimeout: int, brakeTime: int,
-    periodMs: int, minBatteryPct: int, allowReengage: bool, reengageDelay: int)
+    periodMs: int, minBatteryPct: int, allowReengage: bool, reengageDelay: int,
+    requireBattery: bool, batteryTimeout: int)
 
   datatype Problem =
     | SpeedNotPositive | AccelNotPositive | ZSpeedNotPositive | GainNotPositive
     | AltitudeOrder | AltitudeFloorTooLow | MarginNegative
     | FenceNorthNoHome | FenceEastNoHome | FenceNorthTooNarrow | FenceEastTooNarrow
     | TimeoutNotPositive | RequestTimeoutNotBelowBrake | PeriodTooLong
-    | BatteryOutOfRange | ReengageDelayNegative
+    | BatteryOutOfRange | ReengageDelayNegative | BatteryTimeoutNotPositive
 
   const MIN_FLOOR_MM: int := 300   // alt_min - alt_margin must stay above 0.3 m
 
@@ -35,6 +37,7 @@ module SafetyConfig {
     && 2 * L.periodMs <= L.requestTimeout
     && 0 <= L.minBatteryPct <= 100
     && L.reengageDelay >= 0
+    && L.batteryTimeout > 0
   }
 
   function Check(ok: bool, p: Problem): seq<Problem> { if ok then [] else [p] }
@@ -58,6 +61,7 @@ module SafetyConfig {
     + Check(2 * L.periodMs <= L.requestTimeout, PeriodTooLong)
     + Check(0 <= L.minBatteryPct <= 100, BatteryOutOfRange)
     + Check(L.reengageDelay >= 0, ReengageDelayNegative)
+    + Check(L.batteryTimeout > 0, BatteryTimeoutNotPositive)
   }
 
   lemma ProblemsEmptyIffValid(L: Limits)

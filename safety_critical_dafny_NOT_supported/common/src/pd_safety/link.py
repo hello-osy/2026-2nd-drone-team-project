@@ -13,6 +13,8 @@ from collections import deque
 
 from pymavlink import mavutil
 
+assert mavutil.mavlink.WIRE_PROTOCOL_VERSION == '2.0', 'import pd_safety before pymavlink (MAVLink 2)'
+
 from pd_safety.messages import Vehicle
 from pd_safety.px4 import MODES, decode_mode
 
@@ -58,20 +60,32 @@ class Link:
         self.home = None                    # local NED x, y, z of home
         self.yaw = 0.0
         self.battery_pct = None
+        self.battery_t = None               # monotonic time of the last battery report
+        self.battery_warn = False
         self.gps = (0, 0)
+        self.gps_acc = (math.inf, math.inf)  # h_acc, v_acc in m (inf = unknown)
         self.rc_ok = None
         self.params = {}
+        self.param_types = {}
         self.acks = {}
         self.texts = deque(maxlen=50)
         self._next_maint = 0.0
 
     # ---- receive -------------------------------------------------------------------
-    def poll(self, max_msgs=500):
-        for _ in range(max_msgs):
+    def poll(self, max_msgs=20000):
+        """Drain EVERYTHING that is queued. Messages are stamped with their receive time, so a
+        partial drain after a stall (process paused, observer not polled) would report old
+        state (e.g. a mode PX4 already left) as fresh. Found by SITL supervisor_freeze: with a
+        500-message cap the supervisor resumed ACTIVE on a stale OFFBOARD heartbeat.
+        Returns the number of messages handled."""
+        n = 0
+        while n < max_msgs:
             msg = self.conn.recv_match(blocking=False)
             if msg is None:
                 break
             self._handle(msg, time.monotonic())
+            n += 1
+        return n
 
     def _handle(self, msg, now):
         t = msg.get_type()
@@ -96,22 +110,38 @@ class Link:
         elif t == 'EXTENDED_SYS_STATE':
             self.landed_state = msg.landed_state
         elif t == 'BATTERY_STATUS':
-            if msg.id == 0 and msg.battery_remaining >= 0:
-                self.battery_pct = float(msg.battery_remaining)
+            if msg.id == 0:
+                if msg.battery_remaining >= 0:
+                    self.battery_pct, self.battery_t = float(msg.battery_remaining), now
+                # charge_state (MAVLink 2 extension, 0 when absent): 2 LOW .. 6 UNHEALTHY
+                self.battery_warn = 2 <= getattr(msg, 'charge_state', 0) <= 6
         elif t == 'SYS_STATUS':
             if msg.battery_remaining >= 0 and 'BATTERY_STATUS' not in self.seen:
-                self.battery_pct = float(msg.battery_remaining)
+                self.battery_pct, self.battery_t = float(msg.battery_remaining), now
             if msg.onboard_control_sensors_present & RC_SENSOR:
                 self.rc_ok = bool(msg.onboard_control_sensors_health & RC_SENSOR)
         elif t == 'GPS_RAW_INT':
             self.gps = (msg.fix_type, msg.satellites_visible)
+            # h_acc / v_acc: MAVLink 2 extensions in mm, 0 = not provided -> unknown
+            h, v = getattr(msg, 'h_acc', 0), getattr(msg, 'v_acc', 0)
+            self.gps_acc = (h / 1000.0 if h > 0 else math.inf, v / 1000.0 if v > 0 else math.inf)
         elif t == 'STATUSTEXT':
             self.texts.append(f'[sev{msg.severity}] {msg.text}')
         elif t == 'PARAM_VALUE':
             self.params[msg.param_id] = decode_param(msg.param_value, msg.param_type)
+            self.param_types[msg.param_id] = msg.param_type
         elif t == 'COMMAND_ACK':
             self.acks[msg.command] = (msg.result, now)
         self.seen[t] = now
+
+    def discard(self):
+        """Drop everything queued and forget when anything was received (ages -> infinite).
+        Used after the caller was blind (stalled): while paused, the kernel UDP buffer fills
+        and then drops the NEWEST datagrams, so what is left in it is the oldest state."""
+        while self.conn.recv_match(blocking=False) is not None:
+            pass
+        self.seen.clear()
+        self.battery_t = None
 
     def fresh(self, msg_type, now, limit):
         return now - self.seen.get(msg_type, -1e9) < limit
@@ -129,8 +159,11 @@ class Link:
             pos_ok=self.home is not None and pos_age < self.telemetry_timeout,
             armed=self.armed, in_air=self.landed_state in IN_AIR_STATES, mode=self.mode,
             pos_n=x - hx, pos_e=y - hy, alt=-(z - hz), vel_n=vx, vel_e=vy, vel_d=vz,
-            yaw=self.yaw, battery_pct=self.battery_pct, gps_fix=self.gps[0],
-            satellites=self.gps[1], rc_ok=self.rc_ok)
+            yaw=self.yaw, battery_pct=self.battery_pct,
+            battery_age=now - self.battery_t if self.battery_t is not None else math.inf,
+            battery_warn=self.battery_warn, gps_fix=self.gps[0], satellites=self.gps[1],
+            gps_h_acc=self.gps_acc[0], gps_v_acc=self.gps_acc[1],
+            gps_age=now - self.seen.get('GPS_RAW_INT', -math.inf), rc_ok=self.rc_ok)
 
     def drain_texts(self):
         out = list(self.texts)
@@ -192,6 +225,25 @@ class Link:
             time.sleep(0.05)
         return False
 
+    def get_param_typed(self, name, timeout=1.0, retries=3):
+        """(value, MAV_PARAM_TYPE) or (None, None)."""
+        value = self.get_param(name, timeout, retries)
+        return (value, self.param_types.get(name)) if value is not None else (None, None)
+
+    def set_param(self, name, value, param_type, timeout=1.5, retries=3):
+        """PARAM_SET and wait for the echoed PARAM_VALUE; returns the value PX4 now holds."""
+        for _ in range(retries):
+            self.params.pop(name, None)
+            self.mav.param_set_send(self.target_system, self.target_component, name.encode(),
+                                    encode_param(value, param_type), param_type)
+            start = time.monotonic()
+            while time.monotonic() - start < timeout:
+                self.poll()
+                if name in self.params:
+                    return self.params[name]
+                time.sleep(0.01)
+        return None
+
     def get_param(self, name, timeout=1.0, retries=3):
         for _ in range(retries):
             self.params.pop(name, None)
@@ -206,10 +258,20 @@ class Link:
         return None
 
 
+INT_TYPES = (m.MAV_PARAM_TYPE_INT32, m.MAV_PARAM_TYPE_UINT32, m.MAV_PARAM_TYPE_INT16,
+             m.MAV_PARAM_TYPE_UINT16, m.MAV_PARAM_TYPE_INT8, m.MAV_PARAM_TYPE_UINT8)
+
+
+def encode_param(value, param_type):
+    """Inverse of decode_param: PX4 expects INT32 params byte-wise inside the float field."""
+    if param_type in INT_TYPES:
+        return struct.unpack('<f', struct.pack('<i', int(round(value))))[0]
+    return float(value)
+
+
 def decode_param(value, param_type):
     """PX4 sends INT32 params byte-wise inside the float field."""
-    if param_type in (m.MAV_PARAM_TYPE_INT32, m.MAV_PARAM_TYPE_UINT32, m.MAV_PARAM_TYPE_INT16,
-                      m.MAV_PARAM_TYPE_UINT16, m.MAV_PARAM_TYPE_INT8, m.MAV_PARAM_TYPE_UINT8):
+    if param_type in INT_TYPES:
         return struct.unpack('<i', struct.pack('<f', value))[0]
     return float(value) if math.isfinite(value) else value
 

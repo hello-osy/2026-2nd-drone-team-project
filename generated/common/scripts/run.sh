@@ -10,6 +10,7 @@ source "$HERE/env.sh"
 case "$ROLE" in
   supervisor) MOD=pd_safety.supervisor ;;
   preflight)  MOD=pd_safety.preflight ;;
+  params)     MOD=pd_safety.apply_params ;;
   pilot)      MOD=pd_safety.sim_pilot ;;
   mission)    MOD=pd_safety.mission ;;
   faults)     MOD=pd_safety.fault_inject ;;

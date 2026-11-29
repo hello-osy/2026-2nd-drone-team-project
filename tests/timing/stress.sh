@@ -8,7 +8,7 @@ SECS=${1:-30}
 command -v stress-ng >/dev/null || { echo 'install stress-ng first'; exit 1; }
 echo "== OS scheduling latency (cyclictest, ${SECS}s) =="
 if command -v cyclictest >/dev/null; then
-  sudo cyclictest -m -p 80 -i 1000 -D "${SECS}s" -q | tail -3 &
+  cyclictest -m -p 80 -i 1000 -D "${SECS}s" -q | tail -3 &   # needs: sudo setcap cap_sys_nice,cap_ipc_lock+ep (tests/long/setup_once.sh)
   CT=$!
 fi
 echo "== supervisor loop under stress-ng (all CPUs + memory) =="

@@ -10,3 +10,11 @@ pd_safety is assembled by build.sh from two source folders:
   safety_critical_dafny_NOT_supported/  core bridge, MAVLink link, supervisor loop, preflight
   not_safety_critical/                  mission, sim_pilot, fault_inject, udp_relay, runaway
 """
+import os as _os
+
+# MAVLink 2 for every pymavlink user in this package. pymavlink picks the protocol when
+# mavutil is first imported; in MAVLink 1 mode the extension fields this layer relies on
+# (BATTERY_STATUS.charge_state, GPS_RAW_INT.h_acc / v_acc) are never sent or decoded, so the
+# battery warning and the GNSS gate would silently see "unknown". PX4 answers in MAVLink 2
+# once it receives MAVLink 2 (MAV_PROTO_VER 0).
+_os.environ.setdefault('MAVLINK20', '1')

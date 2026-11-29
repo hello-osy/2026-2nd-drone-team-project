@@ -83,6 +83,22 @@ class Faults(unittest.TestCase):
         worst = max(math.hypot(s[1], s[2]) for s in self.rig.fake.since(0))
         self.assertLessEqual(worst, 0.7 + 1e-9)
 
+    def test_crash_packets_do_not_stop_supervisor(self):
+        """Packets found by fuzzing that used to kill the supervisor process."""
+        import socket
+        self.active_with()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for _ in range(20):
+            for bad in [b'{"seq":Infinity,"stamp":1,"source":"x","frame":"ned","vx":0,"vy":0}',
+                        b'[' * 4000, b'{"seq":1e400}', b'\xff' * 100]:
+                sock.sendto(bad, ('127.0.0.1', self.rig.req_port))
+            time.sleep(0.05)
+        time.sleep(0.5)
+        self.assertIsNone(self.rig.proc.poll(), 'supervisor died')
+        sp = self.rig.fake.since(time.monotonic() - 0.4)
+        self.assertTrue(sp and all(math.hypot(s[1], s[2]) > 1e-6 for s in sp),
+                        'flight must continue on the valid requests')
+
     # ---------------------------------------------------------------- pilot / PX4 faults
     def test_pilot_override_latches_immediately(self):
         self.active_with()
@@ -122,6 +138,22 @@ class Faults(unittest.TestCase):
         time.sleep(BRAKE + 1.8)
         self.assert_brake_then_silence(t0, 'low battery')
 
+    def test_battery_data_lost(self):
+        """Battery reports stop in flight: after battery_timeout (5 s) the data is unknown and,
+        with require_battery (default), the supervisor brakes instead of flying blind."""
+        self.active_with()
+        self.rig.fake.battery_on = False
+        t0 = time.monotonic() + 5.3
+        time.sleep(5.3 + BRAKE + 1.5)
+        self.assert_brake_then_silence(t0, 'battery data lost')
+
+    def test_px4_battery_warning(self):
+        self.active_with()
+        self.rig.fake.charge_state = 2         # MAV_BATTERY_CHARGE_STATE_LOW, percentage still 80
+        t0 = time.monotonic() + 0.3
+        time.sleep(BRAKE + 1.8)
+        self.assert_brake_then_silence(t0, 'PX4 battery warning')
+
     def test_fence_braking_distance(self):
         self.rig.fake.pos = [6.9, 2.0, 4.0]    # soft fence north at 7.0 m, room 0.1 m
         self.active_with(vn=0.7)
@@ -142,6 +174,46 @@ class Faults(unittest.TestCase):
         self.rig.fake.local_on = True
         time.sleep(1.5)
         self.assertEqual(self.rig.fake.since(0), [], 'must never send without consent')
+
+    def test_gps_degraded_outdoor(self):
+        """[gnss] required: a good fix lets the supervisor forward; when the fix degrades
+        (2D, few satellites) it brakes even though PX4 still reports a fresh local position."""
+        self.rig.stop()
+        self.rig = Rig('\n[gnss]\nrequired = true\nmin_satellites = 8\nmax_h_acc = 2.0\n')
+        self.rig.fake.gps_on = True
+        self.rig.start()
+        self.active_with()
+        self.rig.fake.gps = (2, 5, 800, 1200)
+        t0 = time.monotonic() + 0.3            # GPS_RAW_INT is sent at 5 Hz
+        time.sleep(BRAKE + 1.8)
+        self.assert_brake_then_silence(t0, 'GPS degraded')
+
+    def test_no_gps_never_consents_outdoor(self):
+        self.rig.stop()
+        self.rig = Rig('\n[gnss]\nrequired = true\n')
+        self.rig.start()                       # fake sends no GPS_RAW_INT at all
+        self.req = Requester(self.rig.req_port, 0.3)
+        self.req.start()
+        self.rig.engage()
+        time.sleep(2.0)
+        self.assertTrue(all(math.hypot(sp[1], sp[2]) < 1e-9 for sp in self.rig.fake.since(0)),
+                        'motion without a GPS fix')
+
+    # ---------------------------------------------------------------- supervisor fault
+    def test_supervisor_stall_does_not_resume_on_stale_state(self):
+        """Supervisor paused (SIGSTOP) long enough for >500 MAVLink messages to queue while the
+        pilot takes over. On resume it must act on the NEWEST state (pilot has control) and send
+        no motion, not on the oldest queued OFFBOARD heartbeat. Found in SITL supervisor_freeze."""
+        self.active_with()
+        os.kill(self.rig.proc.pid, signal.SIGSTOP)
+        time.sleep(5.5)                        # still OFFBOARD: >500 messages (~110/s) queue up
+        self.rig.fake.mode = POSCTL            # then the pilot / PX4 failsafe takes over
+        time.sleep(3.0)
+        t0 = time.monotonic()
+        os.kill(self.rig.proc.pid, signal.SIGCONT)
+        time.sleep(1.5)
+        moving = [sp for sp in self.rig.fake.since(t0) if math.hypot(sp[1], sp[2]) > 1e-9]
+        self.assertEqual(moving, [], 'motion setpoints after resuming on stale telemetry')
 
     # ---------------------------------------------------------------- supervisor fault
     def test_supervisor_killed(self):

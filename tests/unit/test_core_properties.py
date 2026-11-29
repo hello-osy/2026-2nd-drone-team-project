@@ -13,9 +13,11 @@ sys.path.insert(0, str(REPO / 'generated' / 'common' / 'src'))
 
 from pd_safety import core                     # noqa: E402
 from pd_safety.config import load_stage        # noqa: E402
-import SafetyCore                              # noqa: E402  (on sys.path via core)
+import GnssGate                                # noqa: E402  (on sys.path via core)
+import SafetyCore                              # noqa: E402
 
 C = SafetyCore.default__
+G = GnssGate.default__
 ALLOWED = {
     'DISARMED': {'DISARMED', 'STANDBY', 'ACTIVE', 'BRAKING', 'LATCHED'},
     'STANDBY': {'DISARMED', 'STANDBY', 'ACTIVE', 'BRAKING', 'LATCHED'},
@@ -38,7 +40,7 @@ def random_vehicle(rng, L):
         rng.choice([rng.randint(L.altMin, L.altMax), L.altMin, L.altMax,
                     rng.randint(L.altMin - L.altMargin, L.altMax + L.altMargin)]),
         rng.randint(-2000, 2000), rng.randint(-2000, 2000), rng.randint(-3142, 3142),
-        rng.choice([-1, 50, 90]))
+        rng.choice([90] * 60 + [L.minBatteryPct, L.minBatteryPct - 1]), rng.randint(0, 1000), False)
     fault = rng.random()
     if fault < 0.02:
         v = v._replace(heartbeatAge=rng.choice([L.heartbeatTimeout + 1, 10 ** 9]))
@@ -52,7 +54,50 @@ def random_vehicle(rng, L):
         v = v._replace(batteryPct=10)
     elif fault < 0.09:
         v = v._replace(inAir=False)
+    elif fault < 0.093:
+        v = v._replace(batteryPct=-1)                                   # unknown
+    elif fault < 0.096:
+        v = v._replace(batteryAge=rng.choice([L.batteryTimeout + 1, 10 ** 9]))   # stale
+    elif fault < 0.098:
+        v = v._replace(batteryWarn=True)                                # PX4 battery warning
     return v
+
+
+def random_gnss(rng, GL):
+    """Mostly a good fix, sometimes one degraded field."""
+    g = GnssGate.Gnss_Gnss(rng.choice([3, 4, 6]), rng.randint(GL.minSv, 20), rng.randint(0, GL.maxHAcc),
+                           rng.randint(0, GL.maxVAcc), rng.randint(0, GL.maxAge))
+    f = rng.random()
+    if f < 0.003:
+        g = g._replace(fixType=rng.choice([0, 1, 2, 7]))
+    elif f < 0.006:
+        g = g._replace(numSv=GL.minSv - 1)
+    elif f < 0.009:
+        g = g._replace(hAcc=rng.choice([GL.maxHAcc + 1, 10 ** 9]))
+    elif f < 0.012:
+        g = g._replace(vAcc=GL.maxVAcc + 1)
+    elif f < 0.015:
+        g = g._replace(age=GL.maxAge + 1)
+    return g
+
+
+# ---- independent re-statements (do not call the core's own predicates)
+def battery_ok(v, L):
+    known = v.batteryPct >= 0 and 0 <= v.batteryAge <= L.batteryTimeout
+    return not v.batteryWarn and (v.batteryPct >= L.minBatteryPct if known else not L.requireBattery)
+
+
+def active_healthy(v, L):
+    return (v.offboard and v.inAir and battery_ok(v, L)
+            and 0 <= v.heartbeatAge <= L.heartbeatTimeout and 0 <= v.posAge <= L.telemetryTimeout
+            and v.homeKnown
+            and L.fenceNLo <= v.posN <= L.fenceNHi and L.fenceELo <= v.posE <= L.fenceEHi
+            and L.altMin - L.altMargin <= v.alt <= L.altMax + L.altMargin)
+
+
+def gnss_ok(g, GL):
+    return (GL.minFixType <= g.fixType <= 6 and g.numSv >= GL.minSv and 0 <= g.hAcc <= GL.maxHAcc
+            and 0 <= g.vAcc <= GL.maxVAcc and 0 <= g.age <= GL.maxAge)
 
 
 def random_request(rng, now):
@@ -77,15 +122,23 @@ class CompiledCoreProperties(unittest.TestCase):
     def check_run(self, stage_file, seed, cycles=20000):
         stage = load_stage(stage_file)
         L = core.to_limits(stage.limits)
+        GL = core.to_gnss_limits(stage.gnss)
         rng = random.Random(seed)
         s, now = C.Init(), 1_000_000
         sent = {'ACTIVE': 0, 'BRAKING': 0, 'STANDBY': 0}
+        active_cycles = 0
         for _ in range(cycles):
             now += rng.choice([50, 50, 50, 10, 300, 2000])
             v = random_vehicle(rng, L)
+            g = random_gnss(rng, GL)
             before = core.phase_name(s.phase)
-            s, o = C.Step(s, now, v, random_request(rng, now), L)
+            s, o = G.StepG(s, now, v, g, random_request(rng, now), L, GL)
             after = core.phase_name(s.phase)
+            if after == 'ACTIVE':                                     # Active => healthy
+                active_cycles += 1
+                self.assertTrue(active_healthy(v, L), v)
+                if GL.required:
+                    self.assertTrue(gnss_ok(g, GL), g)
             allowed = ALLOWED[before] | ({'STANDBY'} if before == 'LATCHED' and L.allowReengage else set())
             self.assertIn(after, allowed, f'{before} -> {after}')
             self.assertEqual(core.phase_name(o.phase), after)
@@ -105,9 +158,36 @@ class CompiledCoreProperties(unittest.TestCase):
             self.assertNotIn(after, ('LATCHED', 'DISARMED'))
             if after in ('BRAKING', 'STANDBY'):
                 self.assertEqual((c.vn, c.ve, c.vd), (0, 0, 0))
-        # the run must really exercise forwarding and braking, not sit latched
-        self.assertGreater(sent["ACTIVE"], cycles // 25, sent)
+        # the run must really exercise forwarding and braking, not sit latched (stages without
+        # re-engage stay latched until the next random disarm, hence the modest bound)
+        self.assertGreater(sent["ACTIVE"], cycles // 40, sent)
         self.assertGreater(sent['BRAKING'], 20, sent)
+        self.assertGreater(active_cycles, cycles // 40)
+
+    def test_gnss_not_required_is_plain_step(self):
+        stage = load_stage(REPO / 'generated' / 'flight_indoor' / 'configs' / 'stage.toml')
+        L, GL = core.to_limits(stage.limits), core.to_gnss_limits(stage.gnss)
+        self.assertFalse(GL.required)
+        rng = random.Random(3)
+        s1 = s2 = C.Init()
+        now = 1000
+        for _ in range(3000):
+            now += 50
+            v, req = random_vehicle(rng, L), random_request(rng, now)
+            s1, o1 = G.StepG(s1, now, v, G.NoFix(), req, L, GL)
+            s2, o2 = C.Step(s2, now, v, req, L)
+            self.assertEqual((s1, o1), (s2, o2))
+
+    def test_bad_fix_never_active(self):
+        stage = load_stage(REPO / 'generated' / 'flight_outdoor' / 'configs' / 'stage.toml')
+        L, GL = core.to_limits(stage.limits), core.to_gnss_limits(stage.gnss)
+        self.assertTrue(GL.required)
+        rng = random.Random(4)
+        s, now = C.Init(), 1000
+        for _ in range(3000):
+            now += 50
+            s, o = G.StepG(s, now, random_vehicle(rng, L), G.NoFix(), random_request(rng, now), L, GL)
+            self.assertNotEqual(core.phase_name(o.phase), 'ACTIVE')
 
     def test_every_stage_config(self):
         files = sorted((REPO / 'generated').glob('*/configs/stage*.toml'))
