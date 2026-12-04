@@ -1,0 +1,5 @@
+# Tracker extras. On the Jetson install NVIDIA's PyTorch wheel for your JetPack FIRST,
+# then these (pip then keeps the CUDA torch that is already installed).
+numpy<2
+opencv-python
+ultralytics==8.3.228

@@ -9,6 +9,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dafny-lang/setup-dafny-action@v1.9.1
         with:
           dafny-version: "4.11.0"
@@ -23,3 +26,7 @@ jobs:
           fi
       - name: Manifest and sources
         run: python3 safety_critical_dafny_NOT_supported/common/scripts/manifest.py verify generated --project .
+      - name: Test suite (unit, integration, fault injection, timing) on generated/
+        run: |
+          python -m pip install --quiet -r generated/common/requirements.txt
+          PD_PYTHON=python tests/run.sh

@@ -53,23 +53,23 @@ if (( ${#DFY[@]} )); then
   command -v "$DAFNY" >/dev/null || die "${#DFY[@]} .dfy files but '$DAFNY' not found (install Dafny 4.11.0)"
   echo "[build] dafny verify (${#DFY[@]} files)"
   "$DAFNY" verify "${DFY[@]}" || die 'verification failed: nothing generated'
-  for f in "${DFY[@]}"; do
-    rel=${f#"$V"/}; reldir=$(dirname "$rel"); name=$(basename "$rel" .dfy)
-    work="$STAGE/.dafny/$reldir/$name"
+  # All .dfy files of one folder form one Dafny program -> one Python package folder
+  # (module SafetyCore -> SafetyCore.py, plus the _dafny / System_ runtime).
+  mapfile -t DIRS < <(printf '%s\n' "${DFY[@]}" | xargs -n1 dirname | sort -u)
+  for dir in "${DIRS[@]}"; do
+    reldir=${dir#"$V"}; reldir=${reldir#/}; pre=${reldir:+$reldir/}
+    mapfile -t FILES < <(find "$dir" -maxdepth 1 -type f -name '*.dfy' | sort)
+    work="$STAGE/.dafny/${pre}program"
     mkdir -p "$(dirname "$work")"
-    "$DAFNY" translate py --no-verify --output "$work" "$f" >/dev/null
+    "$DAFNY" translate py --no-verify --include-runtime --output "$work" "${FILES[@]}" >/dev/null
     pydir="$work-py"
     [[ -d $pydir ]] || die "dafny produced no $pydir"
     while IFS= read -r -d '' g; do
       grel=${g#"$pydir"/}
-      [[ $grel == __main__.py ]] && continue
-      dest="$STAGE/out/$reldir/$grel"
-      if [[ -e $dest ]]; then           # shared runtime (_dafny, System_) from several .dfy
-        cmp -s "$g" "$dest" || die "dafny outputs disagree on $reldir/$grel"
-        continue
-      fi
+      [[ $grel == __main__.py || $grel == *.dtr ]] && continue
+      dest="$STAGE/out/$pre$grel"
       mkdir -p "$(dirname "$dest")"; cp "$g" "$dest"
-      printf '%s\t%s\n' "$reldir/$grel" "$V/$rel" >> "$OWNERS"
+      printf '%s\t%s\n' "$pre$grel" "$dir/*.dfy" >> "$OWNERS"
     done < <(find "$pydir" -type f ! -path '*/__pycache__/*' -print0)
   done
 else

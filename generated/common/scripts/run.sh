@@ -10,6 +10,7 @@ source "$HERE/env.sh"
 case "$ROLE" in
   supervisor) MOD=pd_safety.supervisor ;;
   preflight)  MOD=pd_safety.preflight ;;
+  params)     MOD=pd_safety.apply_params ;;
   pilot)      MOD=pd_safety.sim_pilot ;;
   mission)    MOD=pd_safety.mission ;;
   faults)     MOD=pd_safety.fault_inject ;;
@@ -19,8 +20,9 @@ case "$ROLE" in
                 set +u; source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
               fi
               export YOLO_CONFIG_DIR="$PD_LOGS_DIR/.ultralytics" ;;
-  camserver)  MOD=pd_tracker.camserver
-              set +u; source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0} ;;
+  camserver)  # no stage config: it only republishes the Gazebo cameras (ROS topics) as MJPEG
+              set +u; source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+              exec "$PY" -m pd_tracker.camserver "$@" ;;
   relay)      exec "$PY" -m pd_safety.udp_relay "$@" ;;
   *) echo "unknown role $ROLE"; exit 2 ;;
 esac
