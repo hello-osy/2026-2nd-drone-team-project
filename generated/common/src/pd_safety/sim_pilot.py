@@ -14,7 +14,7 @@ from pd_safety.link import Link, is_serial
 from pymavlink import mavutil
 
 m = mavutil.mavlink
-ACTIONS = ('takeoff', 'offboard', 'posctl', 'hold', 'land', 'rtl', 'disarm', 'status')
+ACTIONS = ('takeoff', 'offboard', 'posctl', 'hold', 'land', 'rtl', 'disarm', 'status', 'gcs')
 
 
 def connect(stage, override=None):
@@ -51,7 +51,7 @@ def wait_for(link, predicate, timeout, what):
     return False
 
 
-def run(link, action, alt):
+def run(link, action, alt, reengage=False):
     result = None
     if action == 'takeoff':
         v = link.vehicle()
@@ -79,6 +79,39 @@ def run(link, action, alt):
         wait_for(link, lambda v: v.link_ok, 3, 'heartbeat')
         print(link.vehicle().summary())
         return True
+    if action == 'gcs':
+        # Stand in for QGC until Ctrl+C. Without any ground station PX4 treats the GCS link as
+        # lost once the takeoff/offboard commands exit and starts a failsafe (Hold -> Return).
+        # Needed when nothing else on this PC is a GCS, e.g. HITL A (fault injection runs on the
+        # Jetson without an observer link).
+        print('[sim_pilot] acting as ground station (GCS heartbeats); Ctrl+C to stop'
+              + ('; re-engaging OFFBOARD after a latch' if reengage else ''))
+        last, off_since, tried = 0.0, None, 0.0
+        try:
+            while True:
+                gcs_heartbeat(link)
+                link.poll()
+                link.maintain()
+                v = link.vehicle()
+                if reengage and v.armed and v.in_air and v.mode != 'OFFBOARD':
+                    # like fault_inject's sim pilot in SITL: after a scenario latched, switch
+                    # back so the next scenario starts ACTIVE (PX4 only accepts OFFBOARD while
+                    # the supervisor streams setpoints, i.e. it consents)
+                    off_since = off_since or time.monotonic()
+                    if time.monotonic() - off_since > 4.0 and time.monotonic() - tried > 3.0:
+                        link.set_mode('OFFBOARD')
+                        tried = time.monotonic()
+                        print(f'[sim_pilot] {v.mode}: requesting OFFBOARD again', flush=True)
+                else:
+                    off_since = None
+                if time.monotonic() - last >= 5.0:
+                    v = link.vehicle()
+                    print(f'[sim_pilot] mode={v.mode} armed={v.armed} in_air={v.in_air} '
+                          f'alt={v.alt:.1f}', flush=True)
+                    last = time.monotonic()
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            return True
     mode = {'offboard': 'OFFBOARD', 'posctl': 'POSCTL', 'hold': 'HOLD', 'land': 'LAND',
             'rtl': 'RTL'}[action]
     link.set_mode(mode)
@@ -93,11 +126,13 @@ def main():
     ap.add_argument('--config', required=True)
     ap.add_argument('--connection')
     ap.add_argument('action', choices=ACTIONS)
+    ap.add_argument('--reengage', action='store_true',
+                    help='gcs only: switch back to OFFBOARD a few seconds after leaving it')
     args = ap.parse_args()
     stage = load_stage(args.config)
     link = connect(stage, args.connection)
     alt = float(stage.sim_pilot.get('takeoff_alt', stage.limits.alt_target))
-    return 0 if run(link, args.action, alt) else 1
+    return 0 if run(link, args.action, alt, args.reengage) else 1
 
 
 if __name__ == '__main__':

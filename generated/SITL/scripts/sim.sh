@@ -11,6 +11,14 @@ test -f "$CD/external/build/pd_ball/libpd_ball.so" || { echo 'Run generated/SITL
 export GZ_SIM_RESOURCE_PATH="$CD/src/simulation/models:$CD/external/PX4-Autopilot/Tools/simulation/gz/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_SIM_SYSTEM_PLUGIN_PATH="$CD/external/build/pd_ball${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
 export QT_QPA_PLATFORM=xcb
+# PX4 talks to Gazebo with GZ_IP=127.0.0.1; pin the server and GUI to it too, otherwise with a
+# second network interface (e.g. the USB-LAN link to the Jetson) gz advertises on the LAN IP
+# and PX4 waits for the world forever.
+export GZ_IP=127.0.0.1
+# A terminal that sourced ROS 2 (e.g. from ~/.bashrc) puts ROS's vendored gz libraries in
+# LD_LIBRARY_PATH; the system gz CLI that PX4 uses to wait for the world then crashes with a
+# symbol error and PX4 waits forever. The simulator itself needs none of them.
+unset LD_LIBRARY_PATH
 [[ ${PD_SOFTWARE_GL:-1} == 1 ]] && export LIBGL_ALWAYS_SOFTWARE=1
 unset WAYLAND_DISPLAY
 if timeout 3 gz topic -l 2>/dev/null | grep -q '^/world/.*/clock$'; then

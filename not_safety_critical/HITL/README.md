@@ -43,7 +43,7 @@ bash generated/HITL/scripts/camserver.sh
 - `relay.sh`: PX4 :14540 ↔ Jetson 중계
 - `camserver.sh`: 카메라를 `http://PC:8090/down.mjpg`로 내보내기
 
-Jetson에서는 먼저 `HITL/configs/stage-jil.toml`의 `192.168.0.10`을 PC IP로 바꾼 뒤 다음을 실행해요.
+`HITL/configs/stage-jil.toml`은 PC가 `192.168.100.2`(USB-LAN), Jetson이 `192.168.100.10`이라고 가정해요. 다르면 그 파일의 주소를 바꾼 뒤 Jetson에서 다음을 실행해요.
 
 ```bash
 export PD_CONFIG=$PWD/generated/HITL/configs/stage-jil.toml
@@ -57,7 +57,11 @@ bash generated/HITL/scripts/supervisor.sh
 bash generated/HITL/scripts/tracker.sh
 ```
 
-그다음 PC에서 가상 조종자로 이륙하고 OFFBOARD로 전환해요.
+그다음 PC에서 가상 조종자로 이륙하고 OFFBOARD로 전환해요. 먼저 PC 터미널 하나에서 지상국 역할을 켜 두세요. QGC를 띄워 둬도 돼요. 지상국이 없으면 이륙 명령이 끝난 뒤 PX4가 "Connection to ground station lost"로 Hold → Return failsafe를 걸어요.
+
+```bash
+bash generated/SITL/scripts/pilot.sh gcs
+```
 
 ```bash
 bash generated/SITL/scripts/pilot.sh takeoff
