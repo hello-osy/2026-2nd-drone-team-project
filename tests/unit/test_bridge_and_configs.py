@@ -174,6 +174,22 @@ class Configs(unittest.TestCase):
 
 
 class Helpers(unittest.TestCase):
+    def test_read_pid_ignores_dead_and_zombie(self):
+        # found by the SITL rc_loss flake: a mission that exited under a background shell stays
+        # a zombie, os.kill(pid, 0) still succeeds, and fault_inject skipped its own requester
+        import os, subprocess, tempfile, time
+        from pd_safety.blackbox import read_pid
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(read_pid(d, 'requester'))                     # no file
+            (Path(d) / 'requester.pid').write_text(str(os.getpid()))
+            self.assertEqual(read_pid(d, 'requester'), os.getpid())        # alive
+            child = subprocess.Popen([sys.executable, '-c', 'pass'])       # exits, not reaped
+            time.sleep(0.5)
+            (Path(d) / 'requester.pid').write_text(str(child.pid))
+            self.assertIsNone(read_pid(d, 'requester'))                     # zombie
+            child.wait()
+            self.assertIsNone(read_pid(d, 'requester'))                     # gone
+
     def test_px4_modes_roundtrip(self):
         for name, expect in [('OFFBOARD', 'OFFBOARD'), ('POSCTL', 'POSCTL'),
                              ('HOLD', 'AUTO.LOITER'), ('RTL', 'AUTO.RTL'), ('LAND', 'AUTO.LAND')]:

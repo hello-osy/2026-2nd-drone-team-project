@@ -34,6 +34,14 @@ def read_pid(logs_dir, role):
     try:
         pid = int((Path(logs_dir) / f'{role}.pid').read_text())
         os.kill(pid, 0)
-        return pid
     except (OSError, ValueError):
         return None
+    # os.kill(pid, 0) also succeeds for a zombie (exited, parent has not reaped it yet), e.g. a
+    # mission that exited after a latch under a background shell. Treat that as not running.
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+        if stat[stat.rindex(')') + 2] == 'Z':
+            return None
+    except (OSError, ValueError, IndexError):
+        pass                                  # no /proc (not Linux): trust os.kill
+    return pid

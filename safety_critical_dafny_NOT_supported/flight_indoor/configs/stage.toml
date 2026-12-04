@@ -40,15 +40,15 @@ require_gps = false
 min_battery_pct = 90
 
 [tracker]
-down_source = "0"   # USE A STABLE PATH: /dev/v4l/by-id/usb-...-video-index0 (indices can swap on reboot)
-front_source = "1"  # same: by-id path of the front camera
+down_source = "/dev/v4l/by-id/usb-webcam_webcam_AN20200825001-video-index0"   # 4MP webcam, points down (by-id: /dev/videoN can swap on reboot)
+front_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, faces forward
 rotation_deg = 0                # VERIFY in shadow mode: arrow must point at the ball
 flip = false
 weights = "../../concept_design/models/soccer_yolo.pt"   # sim-trained: retrain on the real ball
 device = "cuda:0"
 imgsz = 320
 conf = 0.35
-hfov_rad = 1.2                  # set to the real lens FOV (radians)
+hfov_rad = 1.2                  # TODO measure: 4MP webcam at 640x480 (4:3 crop of a 16:9 sensor), radians
 gain = 0.5
 dead_zone = 0.15
 max_detection_age = 0.5

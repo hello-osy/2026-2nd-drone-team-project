@@ -39,13 +39,36 @@ class Source:
             return self.frame
 
 
+def _open_v4l2(dev, width=640, height=480, fps=30):
+    """USB camera: MJPG at a small size, otherwise OpenCV may pick raw YUYV at full resolution
+    and get a few fps over USB. Also turn off 'exposure_dynamic_framerate' (some UVC cameras,
+    e.g. the Innomaker U20CAM, ship with it on and drop to ~2 fps in dim rooms); the control
+    resets whenever the camera is replugged, so set it on every open."""
+    path = f'/dev/video{dev}' if isinstance(dev, int) else dev
+    try:
+        import subprocess
+        subprocess.run(['v4l2-ctl', '-d', path, '--set-ctrl=exposure_dynamic_framerate=0'],
+                       capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass                                  # no v4l2-ctl or no such control: fine
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, fps)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)       # newest frame, not a queue of old ones
+    return cap
+
+
 class CaptureSource(Source):
     def __init__(self, spec, **kw):
         super().__init__(**kw)
         if spec.startswith('gst:'):
             self.cap = cv2.VideoCapture(spec[4:], cv2.CAP_GSTREAMER)
+        elif spec.isdigit() or spec.startswith('/dev/'):
+            self.cap = _open_v4l2(int(spec) if spec.isdigit() else spec)
         else:
-            self.cap = cv2.VideoCapture(int(spec) if spec.isdigit() else spec)
+            self.cap = cv2.VideoCapture(spec)
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):

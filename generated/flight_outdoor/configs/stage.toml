@@ -46,8 +46,8 @@ min_satellites = 10
 min_battery_pct = 90
 
 [tracker]
-down_source = "0"   # USE A STABLE PATH: /dev/v4l/by-id/usb-...-video-index0 (indices can swap on reboot)
-front_source = "1"  # same: by-id path of the front camera
+down_source = "/dev/v4l/by-id/usb-webcam_webcam_AN20200825001-video-index0"   # 4MP webcam, points down (by-id: /dev/videoN can swap on reboot)
+front_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, faces forward
 rotation_deg = 0                # same value verified indoors
 flip = false
 weights = "../../concept_design/models/soccer_yolo.pt"   # replace with real-ball weights
