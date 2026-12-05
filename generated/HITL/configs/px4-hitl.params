@@ -9,6 +9,7 @@ SYS_HITL           1       # HITL mode: motors are NOT driven (still remove prop
 MAV_1_CONFIG       102     # TELEM2
 MAV_1_MODE         2       # Onboard
 SER_TEL2_BAUD      921600
+MAV_0_FLOW_CTRL    0       # TELEM1 433 MHz SiK radio, CTS wire (pin 4) removed: on the HM-TRP radio CTS is the bootloader strap, and the FC held it low, so a radio that re-powered alone (replug, brownout) stayed in its bootloader until the FC rebooted. No CTS -> no flow control
 UXRCE_DDS_CFG      0
 
 # --- L1: pilot always wins ---

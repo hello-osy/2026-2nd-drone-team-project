@@ -19,7 +19,11 @@ case "$ROLE" in
               if grep -q '"ros:' "$CONFIG" && [[ -f /opt/ros/jazzy/setup.bash ]]; then
                 set +u; source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
               fi
-              export YOLO_CONFIG_DIR="$PD_LOGS_DIR/.ultralytics" ;;
+              export YOLO_CONFIG_DIR="$PD_LOGS_DIR/.ultralytics"
+              # ultralytics does a DNS "is online" check on import; without internet (the field,
+              # or a Jetson whose DNS hangs) that blocks the detector for 20+ s before the model
+              # even loads. The tracker never needs online features (downloads, update checks).
+              export YOLO_OFFLINE=true ;;
   camserver)  # no stage config: it only republishes the Gazebo cameras (ROS topics) as MJPEG
               set +u; source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
               exec "$PY" -m pd_tracker.camserver "$@" ;;

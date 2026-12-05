@@ -24,6 +24,11 @@ class Source:
         self.lock = threading.Lock()
         self.frame = None
         self.error = None
+        self.stopping = threading.Event()
+
+    def close(self):
+        """Stop background capture before the interpreter exits (see CaptureSource.close)."""
+        self.stopping.set()
 
     def _put(self, frame):
         if self.rotate is not None:
@@ -68,10 +73,21 @@ class CaptureSource(Source):
             self.cap = _open_v4l2(int(spec) if spec.isdigit() else spec)
         else:
             self.cap = cv2.VideoCapture(spec)
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def close(self, timeout=2.0):
+        """Stop the reader thread, then release the device. Must run before the interpreter
+        exits: a daemon thread still inside cap.read() at exit is force-unwound through
+        OpenCV's C++ code, which aborts with 'FATAL: exception not rethrown' and can leave the
+        process hanging instead of exiting (seen on the Jetson with V4L2 cameras)."""
+        super().close()
+        self.thread.join(timeout)
+        if not self.thread.is_alive():
+            self.cap.release()
 
     def _loop(self):
-        while True:
+        while not self.stopping.is_set():
             ok, frame = self.cap.read()
             if ok:
                 self._put(frame)

@@ -175,7 +175,8 @@ def main():
     shared = Shared()
     shared.overlay['dead_zone'] = float(cfg.get('dead_zone', 0.15))
     stop = threading.Event()
-    threading.Thread(target=detector_loop, args=(shared, down, cfg, stop), daemon=True).start()
+    detector = threading.Thread(target=detector_loop, args=(shared, down, cfg, stop), daemon=True)
+    detector.start()
     server = serve(shared, cfg.get('web_bind', '127.0.0.1'), int(cfg.get('web_port', 8080)), stop)
 
     sender = RequestSender(stage.udp['request_port'], 'tracker')
@@ -252,6 +253,12 @@ def main():
     finally:
         stop.set()
         server.shutdown()
+        # join our threads and release the cameras before the interpreter exits (camera.py
+        # CaptureSource.close explains the abort/hang otherwise)
+        detector.join(3.0)
+        for src in (down, front):
+            if src:
+                src.close()
         bb.write('exit', state=state)
         bb.close()
         print('[tracker] stopped: requests end now; supervisor will brake if ACTIVE', flush=True)
