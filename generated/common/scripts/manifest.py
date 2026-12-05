@@ -30,7 +30,7 @@ def sha256(path):
 
 
 def skipped(rel):
-    return bool(SKIP_PARTS & set(rel.parts)) or rel.name in SKIP_NAMES or rel.suffix == '.pyc'
+    return bool(SKIP_PARTS & set(rel.parts)) or any(p.startswith('.venv-') for p in rel.parts) or rel.name in SKIP_NAMES or rel.suffix == '.pyc'
 
 
 def tree(root):

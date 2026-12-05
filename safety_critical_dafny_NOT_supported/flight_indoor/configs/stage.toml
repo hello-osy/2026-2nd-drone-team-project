@@ -44,15 +44,16 @@ manual_only = true              # GO requires the position to be INVALID (so OFF
 #                                 Set false only after adding a flow + rangefinder module.
 
 [tracker]
-down_source = "/dev/v4l/by-id/usb-webcam_webcam_AN20200825001-video-index0"   # 4MP webcam, points down (by-id: /dev/videoN can swap on reboot)
-front_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, faces forward
-rotation_deg = 0                # VERIFY in shadow mode: arrow must point at the ball
+down_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, points down (by-id: /dev/videoN can swap on reboot)
+# One camera: the tracker is its only owner (YOLO + live video). No front_source; view or record
+# through the tracker's web server (/down.mjpg, /raw.mjpg, /snapshot.jpg), never the device.
+rotation_deg = 270              # camera mounted sideways: rotate 90° left (CCW) so image top = nose. VERIFY in shadow mode: arrow must point at the ball
 flip = false
-weights = "../../concept_design/models/soccer_yolo.pt"   # sim-trained: retrain on the real ball
+weights = "../../concept_design/models/soccer_yolo_real_v1.pt"   # phone-screen footage via this camera (see .json): verify on the real ball, then retrain
 device = "cuda:0"
-imgsz = 320
+imgsz = 640                     # real_v1 is trained and validated at 640; small balls vanish at 320
 conf = 0.35
-hfov_rad = 1.2                  # TODO measure: 4MP webcam at 640x480 (4:3 crop of a 16:9 sensor), radians
+hfov_rad = 1.2                  # TODO measure: FOV across the ROTATED frame (480 px wide = the camera's vertical FOV at 640x480), radians
 gain = 0.5
 dead_zone = 0.15
 max_detection_age = 0.5

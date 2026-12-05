@@ -161,11 +161,40 @@ class Configs(unittest.TestCase):
             if path.parent.parent.name != 'flight_indoor':
                 self.assertFalse(load_stage(path).preflight.get('manual_only', False))
 
+    def test_flight_stages_soft_vertical_accel(self):
+        """A full stick must not slam the motors (bench-supply brownout 2026-12-06)."""
+        for path in STAGES:
+            stage = load_stage(path)
+            if stage.name.startswith('flight_'):
+                rules = dict(parse_params(path.parent / stage.preflight['params_file']))
+                with self.subTest(stage=stage.name):
+                    self.assertLessEqual(float(rules['MPC_ACC_UP_MAX']), 2.0)
+                    self.assertLessEqual(float(rules['MPC_ACC_DOWN_MAX']), 2.0)
+
     def test_position_check(self):
         self.assertTrue(position_check({}, True)[0])
         self.assertFalse(position_check({}, False)[0])
         self.assertTrue(position_check({'manual_only': True}, False)[0])     # shadow only: GO
         self.assertFalse(position_check({'manual_only': True}, True)[0])     # hw changed: NO-GO
+
+    def test_flight_stages_use_one_camera(self):
+        """One down camera does YOLO and live video; a second source would fight it for the
+        device (V4L2 streams to one process). Fixed by-id path, never /dev/videoN."""
+        for path in STAGES:
+            stage = load_stage(path)
+            if stage.name.startswith('flight_'):
+                with self.subTest(stage=stage.name):
+                    self.assertNotIn('front_source', stage.tracker)
+                    self.assertTrue(stage.tracker['down_source'].startswith('/dev/v4l/by-id/'))
+                    # camera is mounted sideways: frames turn 90 deg left (CCW) before YOLO,
+                    # control and video; both flight stages must agree (same airframe)
+                    self.assertEqual(stage.tracker['rotation_deg'], 270)
+                    # weights exist and match the provenance file written when they were trained
+                    import hashlib, json
+                    w = (path.parent / stage.tracker['weights']).resolve()
+                    info = json.loads(w.with_suffix('.json').read_text())
+                    self.assertEqual(hashlib.sha256(w.read_bytes()).hexdigest(), info['sha256'])
+                    self.assertEqual(stage.tracker['imgsz'], info['imgsz'])
 
     def test_fence_margin_budget(self):
         """fence_margin >= e_pos + v*t_lat + k*v^2/(2a) on real-flight stages
@@ -268,6 +297,81 @@ class Helpers(unittest.TestCase):
         self.assertEqual(velocity((330, 250), 640, 480, 4)[:2], (0.0, 0.0))   # dead zone
         f, r, _ = velocity((320, 0), 640, 480, 4)
         self.assertGreater(f, 0)
+
+
+
+try:
+    import cv2  # noqa: F401
+    HAVE_CV2 = True
+except ImportError:
+    HAVE_CV2 = False
+
+
+@unittest.skipUnless(HAVE_CV2, 'needs OpenCV (tracker venv)')
+class TrackerCamera(unittest.TestCase):
+    def test_device_holders_names_the_other_process(self):
+        import subprocess, tempfile
+        from pd_tracker.camera import device_holders
+        with tempfile.NamedTemporaryFile() as f:
+            self.assertEqual(device_holders(f.name), [])     # our own fd does not count
+            child = subprocess.Popen([sys.executable, '-c',
+                                      f'f = open({f.name!r}); import time; time.sleep(30)'])
+            try:
+                for _ in range(50):
+                    found = device_holders(f.name)
+                    if found:
+                        break
+                    import time; time.sleep(0.1)
+                self.assertEqual([p for p, _ in found], [child.pid])
+            finally:
+                child.kill(); child.wait()
+
+    def test_missing_camera_reports_and_closes(self):
+        import time
+        from pd_tracker.camera import CaptureSource
+        src = CaptureSource('/dev/video-does-not-exist')
+        for _ in range(50):
+            if src.error:
+                break
+            time.sleep(0.05)
+        self.assertIn('not found', src.error)
+        self.assertIsNone(src.latest())
+        t = time.monotonic()
+        src.close()
+        self.assertLess(time.monotonic() - t, 1.5)
+        self.assertFalse(src.thread.is_alive())
+
+    def test_web_server_shares_one_camera(self):
+        import json, threading, time, urllib.error, urllib.request
+        import numpy as np
+        from pd_tracker.app import Shared, make_server, serve
+        from pd_tracker.camera import Source
+
+        class Fake(Source):
+            pass
+        down = Fake()
+        down._put(np.zeros((48, 64, 3), np.uint8))
+        server = make_server('127.0.0.1', 0)
+        port = server.server_address[1]
+        self.assertIsInstance(make_server('127.0.0.1', port), OSError)   # port taken
+        stop = threading.Event()
+        serve(server, Shared(), {'down': down}, stop)
+        base = f'http://127.0.0.1:{port}'
+        try:
+            snap = urllib.request.urlopen(base + '/snapshot.jpg', timeout=3).read()
+            self.assertEqual(snap[:2], b'\xff\xd8')                      # JPEG
+            down.error = 'camera busy, held by pid 1 (x)'
+            health = json.load(urllib.request.urlopen(base + '/health', timeout=3))
+            self.assertEqual(health['camera_error'], {'down': down.error})
+            self.assertNotIn(b'front.mjpg', urllib.request.urlopen(base + '/', timeout=3).read())
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + '/front.mjpg', timeout=3)
+            with urllib.request.urlopen(base + '/raw.mjpg', timeout=3) as r:
+                self.assertIn(b'--frame', r.read(200))
+        finally:
+            stop.set()
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == '__main__':

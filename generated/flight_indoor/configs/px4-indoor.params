@@ -50,6 +50,9 @@ MPC_XY_CRUISE      0.8
 MPC_VEL_MANUAL     1.0
 MPC_Z_VEL_MAX_UP   0.8
 MPC_Z_VEL_MAX_DN   0.6
+MPC_ACC_UP_MAX     2.0     # soft climb in Altitude/Position: a full-up stick ramps in (default 4; 2 = PX4 min)
+MPC_ACC_DOWN_MAX   2.0     # same for descent (default 3). Stabilized throttle is direct and QGC Motor Test
+#                            bypasses both: on the bench supply keep motor tests low or use the LiPo
 MPC_LAND_SPEED     0.5
 
 # --- L2: battery / time ---

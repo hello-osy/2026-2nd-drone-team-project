@@ -25,7 +25,7 @@ N=not_safety_critical
 OUT=generated
 MANIFEST_TOOL="$T/common/scripts/manifest.py"
 DAFNY=${DAFNY:-dafny}
-EXCLUDES=(--exclude '__pycache__/' --exclude '*.pyc' --exclude '.venv/' --exclude 'external/'
+EXCLUDES=(--exclude '__pycache__/' --exclude '*.pyc' --exclude '.venv/' --exclude '.venv-*/' --exclude 'external/'
           --exclude '.cache/' --exclude 'downloads/' --exclude 'recordings/' --exclude 'logs/'
           --exclude '.DS_Store')
 

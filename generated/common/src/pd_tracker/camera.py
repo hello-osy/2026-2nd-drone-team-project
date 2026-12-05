@@ -7,8 +7,10 @@ source strings:
   http://host:8090/down.mjpg MJPEG URL (Jetson-in-the-loop, from camserver.py)
   gst:<pipeline>             GStreamer pipeline ending in appsink (CSI camera on the Jetson)
 """
+import os
 import threading
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -50,6 +52,9 @@ def _open_v4l2(dev, width=640, height=480, fps=30):
     e.g. the Innomaker U20CAM, ship with it on and drop to ~2 fps in dim rooms); the control
     resets whenever the camera is replugged, so set it on every open."""
     path = f'/dev/video{dev}' if isinstance(dev, int) else dev
+    real = os.path.realpath(path)             # by-id symlink -> /dev/videoN
+    if real.startswith('/dev/video') and real[10:].isdigit():
+        dev = int(real[10:])                  # by index: OpenCV warns on every open by name
     try:
         import subprocess
         subprocess.run(['v4l2-ctl', '-d', path, '--set-ctrl=exposure_dynamic_framerate=0'],
@@ -65,15 +70,42 @@ def _open_v4l2(dev, width=640, height=480, fps=30):
     return cap
 
 
+def device_holders(path):
+    """Other processes that have this device open: [(pid, command line)]. A V4L2 camera streams
+    to one process only; a second open fails, so name who holds it instead of a bare failure.
+    Linux /proc only, and only processes we may inspect (same user or root)."""
+    try:
+        target = os.path.realpath(path)
+    except OSError:
+        return []
+    me, out = os.getpid(), []
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit() or int(proc.name) == me:
+            continue
+        try:
+            for fd in (proc / 'fd').iterdir():
+                if os.readlink(fd) == target:
+                    cmd = (proc / 'cmdline').read_bytes().replace(b'\0', b' ')
+                    out.append((int(proc.name), cmd.decode(errors='replace').strip()))
+                    break
+        except OSError:
+            continue                          # gone, or not ours to look at
+    return out
+
+
 class CaptureSource(Source):
+    """Opens the device in its own thread and keeps retrying, so the tracker survives a camera
+    that is busy at start (another program still holds it), unplugged, or replugged mid-run. While
+    there are no frames, latest() goes stale and the tracker stops requesting motion."""
+    RETRY_S = 1.0
+    MAX_FAILS = 20                            # consecutive failed reads (~2 s) -> release, reopen
+
     def __init__(self, spec, **kw):
         super().__init__(**kw)
-        if spec.startswith('gst:'):
-            self.cap = cv2.VideoCapture(spec[4:], cv2.CAP_GSTREAMER)
-        elif spec.isdigit() or spec.startswith('/dev/'):
-            self.cap = _open_v4l2(int(spec) if spec.isdigit() else spec)
-        else:
-            self.cap = cv2.VideoCapture(spec)
+        self.spec = spec
+        self.device = (f'/dev/video{spec}' if spec.isdigit()
+                       else spec if spec.startswith('/dev/') else None)
+        self.cap = None
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -84,17 +116,56 @@ class CaptureSource(Source):
         process hanging instead of exiting (seen on the Jetson with V4L2 cameras)."""
         super().close()
         self.thread.join(timeout)
-        if not self.thread.is_alive():
+        if not self.thread.is_alive() and self.cap is not None:
             self.cap.release()
+            self.cap = None
+
+    def _open(self):
+        spec = self.spec
+        if self.device and device_holders(self.device):
+            return None                       # busy: don't touch it, _why_not_open names who
+        if spec.startswith('gst:'):
+            cap = cv2.VideoCapture(spec[4:], cv2.CAP_GSTREAMER)
+        elif self.device:
+            cap = _open_v4l2(int(spec) if spec.isdigit() else spec)
+        else:
+            cap = cv2.VideoCapture(spec)
+        if cap.isOpened():
+            return cap
+        cap.release()
+        return None
+
+    def _why_not_open(self):
+        if self.device and not os.path.exists(self.device):
+            return f'camera not found: {self.device} (unplugged?)'
+        holders = device_holders(self.device) if self.device else []
+        if holders:
+            return 'camera busy, held by ' + ', '.join(f'pid {p} ({c[:60]})' for p, c in holders)
+        return f'camera cannot be opened: {self.spec}'
 
     def _loop(self):
+        fails = 0
         while not self.stopping.is_set():
+            if self.cap is None:
+                self.cap = self._open()
+                if self.cap is None:
+                    self.error = self._why_not_open()
+                    self.stopping.wait(self.RETRY_S)
+                    continue
+                fails = 0
             ok, frame = self.cap.read()
             if ok:
                 self._put(frame)
+                self.error, fails = None, 0
+                continue
+            fails += 1
+            self.error = 'capture read failed'
+            if fails >= self.MAX_FAILS:
+                self.cap.release()
+                self.cap = None
+                self.error = 'camera lost, reopening'
             else:
-                self.error = 'capture read failed'
-                time.sleep(0.1)
+                self.stopping.wait(0.1)
 
 
 _ros_node = None

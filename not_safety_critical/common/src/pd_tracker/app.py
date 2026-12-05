@@ -7,6 +7,14 @@ Tracker states (shown on video):
   GIVE_UP          ball lost >= search_timeout -> stops sending; supervisor brakes, pilot lands
   RUNAWAY          error grows while moving toward ball -> stops sending for good
 Requests while the supervisor is STANDBY are shadow requests: logged, drawn, never flown.
+
+One camera, one owner: a V4L2 camera streams to a single process, so the tracker is the only
+program that opens it. Everything else reads the tracker's web server instead of the device:
+  /                 live page (annotated video + /health)
+  /down.mjpg        annotated down camera (box, arrow, states)   /front.mjpg only if configured
+  /raw.mjpg         down camera without overlay (recording, dataset capture, focus checks)
+  /snapshot.jpg     one raw frame
+  /health           JSON: tracker state, inference_ms, camera errors
 """
 import argparse
 import json
@@ -21,7 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from pd_safety.blackbox import Blackbox, write_pid
+from pd_safety.blackbox import Blackbox, read_pid, write_pid
 from pd_safety.client import RequestSender, StatusReader
 from pd_safety.config import load_stage
 from pd_safety.runaway import RunawayDetector
@@ -100,56 +108,106 @@ def draw(frame, title, shared, status, det=None, req=None):
     return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
 
 
-def serve(shared, bind, port, stop):
+def no_video(reason):
+    img = np.zeros((240, 320, 3), np.uint8)
+    cv2.putText(img, 'NO / STALE VIDEO', (40, 110), 0, .7, (0, 100, 255), 2)
+    for i in range(0, min(len(reason or ''), 120), 40):
+        cv2.putText(img, reason[i:i + 40], (8, 145 + i // 40 * 18), 0, .4, (255, 255, 255), 1)
+    return cv2.imencode('.jpg', img)[1].tobytes()
+
+
+def camera_errors(sources):
+    return {name: src.error for name, src in sources.items() if src.error}
+
+
+def page(names):
+    imgs = ''.join(f'<img src="/{n}.mjpg">' for n in names)
+    return ('<!doctype html><meta charset="utf-8"><title>PD Drone Live</title>'
+            '<style>body{background:#101b25;color:#fff;font-family:sans-serif;margin:16px}'
+            'img{width:100%;max-width:960px;display:block;margin-bottom:8px}a{color:#8cf}</style>'
+            f'<h2>PD Drone LIVE</h2>{imgs}<p><a href="/raw.mjpg">raw</a> · '
+            '<a href="/snapshot.jpg">snapshot</a></p><pre id="s"></pre>'
+            '<script>setInterval(async()=>{try{s.textContent=JSON.stringify(await'
+            '(await fetch("/health")).json(),null,1)}catch(e){s.textContent='
+            '"DISCONNECTED"}},1000)</script>').encode()
+
+
+def make_server(bind, port):
+    """Bind before any camera is opened: if the port is taken (usually a tracker that is still
+    running), exit with the reason while no capture thread exists yet."""
+    try:
+        return ThreadingHTTPServer((bind, port), BaseHTTPRequestHandler)
+    except OSError as exc:
+        return exc
+
+
+def serve(server, shared, sources, stop):
+    """sources: {'down': Source, ['front': Source]}. Every viewer shares the frames the tracker
+    already captured; nothing here opens a camera."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
+        def reply(self, ctype, body):
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def raw_jpeg(self):
+            """(key, jpeg): key is the frame's capture stamp, or a 0.5 s tick for the
+            'no video' placeholder, so a stream sends each frame once."""
+            item = sources['down'].latest()
+            if item is None or time.monotonic() - item[0] >= 2:
+                return int(time.monotonic() * 2), no_video(sources['down'].error)
+            return item[0], cv2.imencode('.jpg', item[1], [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+
+        def stream(self, next_jpeg):
+            self.send_response(200)
+            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            last = object()
+            while not stop.is_set():
+                key, jpeg = next_jpeg()
+                if key != last:
+                    last = key
+                    self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpeg
+                                     + b'\r\n')
+                stop.wait(0.02)
+
         def do_GET(self):
-            if self.path == '/':
-                body = (b'<!doctype html><meta charset="utf-8"><title>PD Drone Live</title>'
-                        b'<style>body{background:#101b25;color:#fff;font-family:sans-serif;'
-                        b'margin:16px}img{width:49%;max-width:640px}</style><h2>PD Drone LIVE'
-                        b'</h2><img src="/front.mjpg"><img src="/down.mjpg"><pre id="s"></pre>'
-                        b'<script>setInterval(async()=>{try{s.textContent=JSON.stringify(await'
-                        b'(await fetch("/health")).json(),null,1)}catch(e){s.textContent='
-                        b'"DISCONNECTED"}},1000)</script>')
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.end_headers()
-                self.wfile.write(body)
-            elif self.path == '/health':
-                body = json.dumps({**shared.overlay, 'error': shared.error,
-                                   'inference_ms': shared.inference_ms}).encode()
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.end_headers()
-                self.wfile.write(body)
-            elif self.path in ('/front.mjpg', '/down.mjpg'):
-                name = self.path[1:].split('.')[0]
-                self.send_response(200)
-                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-                try:
-                    while not stop.is_set():
-                        with shared.lock:
-                            item = shared.jpeg.get(name)
-                        if item and time.monotonic() - item[0] < 2:
-                            jpeg = item[1]
-                        else:
-                            img = np.zeros((240, 320, 3), np.uint8)
-                            cv2.putText(img, 'NO / STALE VIDEO', (40, 120), 0, .7, (0, 100, 255), 2)
-                            jpeg = cv2.imencode('.jpg', img)[1].tobytes()
-                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpeg
-                                         + b'\r\n')
-                        stop.wait(0.1)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
+            try:
+                self.route(self.path.split('?')[0])
+            except (BrokenPipeError, ConnectionResetError):
+                pass                          # viewer went away mid-reply: normal, not an error
+
+        def route(self, path):
+            if path == '/':
+                self.reply('text/html; charset=utf-8', page(sources))
+            elif path == '/health':
+                self.reply('application/json', json.dumps(
+                    {**shared.overlay, 'error': shared.error, 'inference_ms': shared.inference_ms,
+                     'camera_error': camera_errors(sources)}).encode())
+            elif path == '/snapshot.jpg':
+                self.reply('image/jpeg', self.raw_jpeg()[1])
+            elif path == '/raw.mjpg':
+                self.stream(self.raw_jpeg)
+            elif path[1:-5] in sources and path.endswith('.mjpg'):
+                name = path[1:-5]
+
+                def next_annotated():
+                    with shared.lock:
+                        item = shared.jpeg.get(name)
+                    if item and time.monotonic() - item[0] < 2:
+                        return item
+                    return int(time.monotonic() * 2), no_video(sources[name].error)
+                self.stream(next_annotated)
             else:
                 self.send_error(404)
 
-    server = ThreadingHTTPServer((bind, port), Handler)
+    server.RequestHandlerClass = Handler
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -167,16 +225,28 @@ def main():
     if not weights.is_file():
         sys.exit(f'weights not found: {weights}')
     cfg['weights'] = str(weights)
+    bind, port = cfg.get('web_bind', '127.0.0.1'), int(cfg.get('web_port', 8080))
+    server = make_server(bind, port)
+    if isinstance(server, OSError):
+        other = read_pid(stage.logs_dir, 'requester')
+        sys.exit(f'web port {bind}:{port} unavailable ({server.strerror}). '
+                 + (f'Another tracker/requester is running as pid {other}; stop it first.' if other
+                    else f'Find the holder with: ss -ltnp | grep :{port}'))
     rot, flip = int(cfg.get('rotation_deg', 0)), bool(cfg.get('flip', False))
-    down = open_source(cfg['down_source'], rot, flip)
-    front = open_source(cfg['front_source']) if cfg.get('front_source') else None
+    sources = {'down': open_source(cfg['down_source'], rot, flip)}
+    if cfg.get('front_source'):
+        if cfg['front_source'] == cfg['down_source']:
+            sys.exit('front_source is the same camera as down_source: leave front_source out '
+                     '(one camera is streamed as /down.mjpg and /raw.mjpg)')
+        sources['front'] = open_source(cfg['front_source'])
+    down = sources['down']
 
     shared = Shared()
     shared.overlay['dead_zone'] = float(cfg.get('dead_zone', 0.15))
     stop = threading.Event()
     detector = threading.Thread(target=detector_loop, args=(shared, down, cfg, stop), daemon=True)
     detector.start()
-    server = serve(shared, cfg.get('web_bind', '127.0.0.1'), int(cfg.get('web_port', 8080)), stop)
+    serve(server, shared, sources, stop)
 
     sender = RequestSender(stage.udp['request_port'], 'tracker')
     status_reader = StatusReader(stage.udp['status_ports'][0])
@@ -189,10 +259,10 @@ def main():
     search_timeout = float(cfg.get('search_timeout', 12.0))
     hfov, gain = float(cfg.get('hfov_rad', 1.2)), float(cfg.get('gain', 0.65))
     max_speed = stage.limits.max_xy_speed
-    print(f'[tracker] live video http://{cfg.get("web_bind", "127.0.0.1")}:'
-          f'{cfg.get("web_port", 8080)}', flush=True)
+    print(f'[tracker] live video http://{bind}:{port}  (raw: /raw.mjpg, /snapshot.jpg)', flush=True)
 
     state, last_seen, frozen_reason = 'WAIT_SUPERVISOR', time.monotonic(), None
+    cam_errors = {}
     try:
         while not stop.is_set():
             time.sleep(0.05)
@@ -239,8 +309,13 @@ def main():
                 bb.write('state', state=state, supervisor=status and status['phase'])
             shared.overlay.update(state=state, request=req,
                                   supervisor=status and status['phase'])
-            for name, src in (('down', down), ('front', front)):
-                item = src.latest() if src else None
+            errors = camera_errors(sources)
+            if errors != cam_errors:
+                cam_errors = errors
+                print(f'[tracker] camera: {errors or "ok"}', flush=True)
+                bb.write('camera', errors=errors)
+            for name, src in sources.items():
+                item = src.latest()
                 if item:
                     jpeg = draw(item[1], name.upper(), shared, status,
                                 det if name == 'down' and fresh else None,
@@ -255,9 +330,8 @@ def main():
         # join our threads and release the cameras before the interpreter exits (camera.py
         # CaptureSource.close explains the abort/hang otherwise)
         detector.join(3.0)
-        for src in (down, front):
-            if src:
-                src.close()
+        for src in sources.values():
+            src.close()
         bb.write('exit', state=state)
         bb.close()
         print('[tracker] stopped: requests end now; supervisor will brake if ACTIVE', flush=True)

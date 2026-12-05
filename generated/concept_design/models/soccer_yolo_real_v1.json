@@ -1,0 +1,15 @@
+{
+  "base": "soccer_yolo.pt (YOLO11n, sim-trained), fine-tuned",
+  "runtime": "PyTorch 2.11 + CUDA 12.8 (RTX 5070 Ti), ultralytics 8.3.228",
+  "classes": ["soccer ball"],
+  "data": "Jetson down camera (Innomaker U20CAM, 640x480, rotated 90 deg left = rotation_deg 270) filming football videos on a phone screen, 2026-12-06. 3 captures, 2192 frames.",
+  "labels": "auto-labelled with COCO yolo11x (sports ball, imgsz 1280, conf 0.1), every box reviewed by eye; false positives removed (phone edge slit, nets, ad boards, gloves); ambiguous frames dropped",
+  "split": "per capture, last 20% of frames = val (no shared scenes)",
+  "train_val": {"train_images": 859, "train_boxes": 730, "val_images": 277, "val_boxes": 229},
+  "imgsz": 640,
+  "epochs": "150 max, patience 25",
+  "val": {"precision": 0.677, "recall": 0.557, "mAP50": 0.608, "baseline_soccer_yolo_mAP50": 0.002},
+  "sha256": "df764c0a712ac374893c767b8088c72b3e53bf7968e2bc744d472a9b4a8a0cdc",
+  "scope": "Balls in TV footage on a phone screen (mostly wide shots, 5-30 px). Not yet validated on a real ball seen from the drone: check in indoor stage 5 (shadow mode), then retrain on real-ball footage.",
+  "reproduce": "not_safety_critical/concept_design/.cache/real_ball/tools (grab, autolabel, review, make_ds, train1); dataset in .cache/real_ball/ds (not in git)"
+}
