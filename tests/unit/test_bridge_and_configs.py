@@ -11,7 +11,7 @@ sys.path.insert(0, str(GEN / 'common' / 'src'))
 from pd_safety import core                              # noqa: E402
 from pd_safety.config import GnssLimits, Limits, load_gnss, load_limits, load_stage  # noqa: E402
 from pd_safety.messages import Request, Vehicle         # noqa: E402
-from pd_safety.preflight import check_value, parse_params  # noqa: E402
+from pd_safety.preflight import check_value, parse_params, position_check  # noqa: E402
 from pd_safety.px4 import decode_mode, encode_mode      # noqa: E402
 from pd_safety.runaway import RunawayDetector           # noqa: E402
 from pd_tracker.control import velocity                 # noqa: E402
@@ -147,6 +147,25 @@ class Configs(unittest.TestCase):
                     self.assertFalse(stage.limits.allow_reengage)
                     self.assertTrue(stage.limits.require_battery)
                     self.assertEqual(stage.gnss.required, stage.name == 'flight_outdoor')
+
+    def test_indoor_is_manual_only(self):
+        """Indoor has no flow sensor: preflight must demand an INVALID position (no OFFBOARD),
+        and PX4 must arm without GPS on baro height with its fence action off."""
+        path = next(p for p in STAGES if p.parent.parent.name == 'flight_indoor')
+        stage = load_stage(path)
+        rules = dict(parse_params(path.parent / stage.preflight['params_file']))
+        self.assertTrue(stage.preflight.get('manual_only'))
+        self.assertEqual((rules['EKF2_OF_CTRL'], rules['EKF2_HGT_REF'], rules['COM_ARM_WO_GPS'],
+                          rules['GF_ACTION']), ('0', '0', '1', '0'))
+        for path in STAGES:
+            if path.parent.parent.name != 'flight_indoor':
+                self.assertFalse(load_stage(path).preflight.get('manual_only', False))
+
+    def test_position_check(self):
+        self.assertTrue(position_check({}, True)[0])
+        self.assertFalse(position_check({}, False)[0])
+        self.assertTrue(position_check({'manual_only': True}, False)[0])     # shadow only: GO
+        self.assertFalse(position_check({'manual_only': True}, True)[0])     # hw changed: NO-GO
 
     def test_fence_margin_budget(self):
         """fence_margin >= e_pos + v*t_lat + k*v^2/(2a) on real-flight stages

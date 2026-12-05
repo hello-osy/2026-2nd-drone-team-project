@@ -1,18 +1,24 @@
-# Pixhawk 6C mini, indoor (no GPS). Set in QGC, reboot, verify with preflight.sh.
+# Pixhawk 6C mini, indoor (no GPS, no optical flow): MANUAL-ONLY stage. The pilot flies
+# Altitude/Stabilized with the RC; the Jetson runs in shadow mode (no OFFBOARD: without a
+# horizontal position estimate PX4 rejects it and the supervisor never consents).
+# Apply with params.sh --write --reboot, verify with preflight.sh.
 # TODO lines always FAIL until you measure and write the real value.
 
 SYS_HITL           0
 
 # --- Power module calibration (battery failsafe is useless without it) ---
 BAT1_N_CELLS       3       # 3S 5000 mAh
-BAT1_V_DIV         TODO    # QGC Power: calibrate with a multimeter, copy value here
-BAT1_A_PER_V       TODO    # QGC Power: calibrate current, copy value here
+BAT1_V_DIV         18.50   # calibrated 2026-12-05: bench supply 12.01 V vs 11.750 V read at the factory 18.1
+BAT1_A_PER_V       36.36752 # factory value of the power module. Recalibrate after the first flight: x (mAh charged back / mAh PX4 used)
 
-# --- Indoor estimation: optical flow + downward rangefinder (adjust to your sensors) ---
+# --- Indoor estimation: baro height only (no GPS, no flow sensor) ---
+# Altitude mode holds height; horizontal drift is the pilot's to correct.
+# Adding a flow + rangefinder module later: EKF2_OF_CTRL 1, EKF2_RNG_CTRL 1, EKF2_HGT_REF 2,
+# GF_ACTION 5, and set manual_only = false in stage.toml.
 EKF2_GPS_CTRL      0
-EKF2_OF_CTRL       1
-EKF2_RNG_CTRL      1
-EKF2_HGT_REF       2       # height from rangefinder
+EKF2_OF_CTRL       0
+EKF2_RNG_CTRL      0
+EKF2_HGT_REF       0       # baro
 COM_ARM_WO_GPS     1
 
 # --- Jetson link on TELEM2 ---
@@ -34,7 +40,8 @@ RC_MAP_KILL_SW     >0
 COM_OF_LOSS_T      1.0
 COM_OBL_RC_ACT     5       # Hold (pilot takes over)
 NAV_DLL_ACT        0
-GF_ACTION          5       # Land. Verify geofence works with local position only.
+GF_ACTION          0       # none: no position indoors, so PX4's fence cannot work. Use a net or tether.
+#                            GF_MAX_* stay set so the supervisor envelope remains nested in them.
 GF_MAX_HOR_DIST    5
 GF_MAX_VER_DIST    3
 MPC_XY_VEL_MAX     1.0
@@ -49,6 +56,6 @@ COM_LOW_BAT_ACT    2       # Land (no RTL indoors)
 BAT_LOW_THR        0.40    # early: Jetson runs on the PDB-HEX buck BEC (3S margin is small)
 BAT_CRIT_THR       0.30    # Return (indoor: Land) well before the BEC drops out
 BAT_EMERGEN_THR    0.15
-COM_FLT_TIME_MAX   TODO    # s; ~60 % of the hover time you measured on the first hover
+COM_FLT_TIME_MAX   300     # s; PROVISIONAL (no hover yet). Set to ~60 % of the hover time measured on the first flight
 
 SDLOG_MODE         1

@@ -112,18 +112,17 @@ tests/run.sh
 | 0 | 개념 설계 | PC | 시뮬레이터에서 공 추적 가능성 확인 (완료) | [concept_design](not_safety_critical/concept_design/README.md) |
 | 1 | **SITL** | PC | 감독자·추적기·미션·고장 주입 전체를 시뮬레이터에서 | [SITL](not_safety_critical/SITL/README.md), [tests/SITL](tests/SITL/README.md) |
 | 2 | **HITL** | PC + Pixhawk + Jetson | 실제 FC 파라미터·실제 Jetson 링크로 같은 시험 | [HITL](not_safety_critical/HITL/README.md), [tests/HITL](tests/HITL/README.md) |
-| 3 | 실내 호버링 | 실내 | 하드웨어 통합 + Position 모드 1분 안정 호버 | [flight_indoor](not_safety_critical/flight_indoor/README.md) |
-| 4 | 실내 RC 조종 | 실내 | 수동 비행 숙련, 킬스위치·모드 스위치 | 〃 |
-| 5 | 실내 mission flight & RC 통제권 확인 | 실내 | 웨이포인트 비행 중 RC로 언제든 조종권 회수 | 〃 |
-| 6 | 실내 축구공 추적 비행 | 실내 | 섀도 모드로 방향 검증 → 저속 추적 | 〃 |
-| 7 | 실내 추적 + 실시간 영상 송출 | 실내 | 송출 부하·Wi-Fi 끊김이 비행에 영향 없음 | 〃 |
-| 8 | 실내 제어 계층 테스트 | 실내 | 고장 주입: 각 고장을 정해진 계층이 잡는지 | 〃 |
-| 9 | 실외 호버링 | 실외 | GPS·바람 속 안정 호버, 비행시간 측정 | [flight_outdoor](not_safety_critical/flight_outdoor/README.md) |
-| 10 | 실외 RC 조종 | 실외 | 수동 비행, RTL 동작 확인 | 〃 |
-| 11 | 실외 mission flight & RC 통제권 확인 | 실외 | 웨이포인트 + RC 회수 + 지오펜스 | 〃 |
-| 12 | 실외 축구공 추적 비행 | 실외 | 실제 공·잔디에서 추적 | 〃 |
-| 13 | 실외 추적 + 실시간 영상 송출 | 실외 | 중계 품질, 통신 끊김 대응 | 〃 |
-| 14 | 실외 제어 계층 테스트 | 실외 | 고장 주입 최종 확인 | 〃 |
+| 3 | 실내 호버링 | 실내 | 하드웨어 통합 + Altitude 모드(수동) 1분 호버, 비행시간 측정 | [flight_indoor](not_safety_critical/flight_indoor/README.md) |
+| 4 | 실내 RC 조종 & 비상 정지 | 실내 | 수동 비행, 킬스위치·RC 상실·텔레메트리 비상 정지 | 〃 |
+| 5 | 실내 섀도 모드 추적 + 영상 송출 | 실내 | 추적기가 공 쪽으로 가려 하는지 (기체는 움직이지 않음), Wi-Fi 끊김 무영향 | 〃 |
+| 6 | 실외 호버링 | 실외 | GPS·바람 속 안정 호버, 비행시간 측정 | [flight_outdoor](not_safety_critical/flight_outdoor/README.md) |
+| 7 | 실외 RC 조종 | 실외 | 수동 비행, RTL·RC 상실·지오펜스 확인 | 〃 |
+| 8 | 실외 mission flight & RC 통제권 확인 | 실외 | **첫 OFFBOARD**: 웨이포인트 비행 중 RC로 언제든 조종권 회수 | 〃 |
+| 9 | 실외 축구공 추적 비행 | 실외 | 정지한 공 → 저속 공 → 드리블 순서로 실제 추적 | 〃 |
+| 10 | 실외 추적 + 실시간 영상 송출 | 실외 | 중계 품질, 통신 끊김 대응 | 〃 |
+| 11 | 실외 제어 계층 테스트 | 실외 | 고장 주입: 각 고장을 정해진 계층이 잡는지 | 〃 |
+
+실내 단계는 수동 비행 전용이에요. 실내에는 위치 추정(GPS, 광류 센서)이 없어서 OFFBOARD가 필요한 시험은 모두 실외에서 해요.
 
 ## 시험 체계
 
