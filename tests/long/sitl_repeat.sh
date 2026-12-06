@@ -6,6 +6,11 @@
 # first round in a session PX4 refused to arm with "Resolve system health failures first").
 # Close QGroundControl first.
 #   bash tests/long/sitl_repeat.sh [ROUNDS]
+# Optional:
+#   SCENARIOS="rc_loss"        run only these scenarios each round (default: the suite above)
+#   NO_REQUESTER="rc_loss"     run these with no mission running, so fault_inject's stand-in
+#                              hover requester must carry the scenario (the case that failed
+#                              2/20 when the mission had exited after a latch)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 S="$ROOT/generated/SITL/scripts"
@@ -63,10 +68,11 @@ for r in $(seq "$ROUNDS"); do
   echo "== round $r $(date +%T)"
   start_supervisor "$r"
   (( r % 2 )) && last=rc_loss || last=kill_switch
-  for sc in bogus_request fence_push pilot_override tracker_freeze tracker_kill supervisor_freeze \
-            gps_loss supervisor_kill "$last"; do
-    # fresh requester for every scenario (the mission exits when the supervisor latches)
-    start_mission "$r"
+  for sc in ${SCENARIOS:-bogus_request fence_push pilot_override tracker_freeze tracker_kill \
+            supervisor_freeze gps_loss supervisor_kill $last}; do
+    # fresh requester for every scenario (the mission exits when the supervisor latches),
+    # unless this scenario must run on the stand-in hover alone
+    if [[ " ${NO_REQUESTER:-} " == *" $sc "* ]]; then stop_role requester; else start_mission "$r"; fi
     # failsafes may have landed the drone: take off again if needed
     if ! bash "$S/pilot.sh" status 2>/dev/null | grep -q "'in_air': True"; then
       ok=0

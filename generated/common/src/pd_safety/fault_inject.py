@@ -61,6 +61,7 @@ class Tester:
         self.stage, self.l = stage, stage.limits
         self.status = StatusReader(stage.udp['status_ports'][1])
         self.sender = RequestSender(stage.udp['request_port'], 'fault_inject')
+        self.hover = None                  # stand-in requester kept on during a KEEP_HOVER scenario
         self.bb = Blackbox(stage.logs_dir, 'fault_inject')
         self.obs = None
         if observer:
@@ -114,7 +115,15 @@ class Tester:
             time.sleep(0.02)
         return False
 
-    def ensure_active(self, need_requester=True):
+    # scenarios that need a live requester for their whole run (not just to reach ACTIVE):
+    # rc_loss waits 4 s in ACTIVE before cutting RC. If the mission already exited (it exits
+    # after a latch), the stand-in hover must keep running or the supervisor brakes on
+    # RequestStale and PX4 leaves OFFBOARD before RC loss is even injected.
+    KEEP_HOVER = {'rc_loss'}
+
+    def ensure_active(self, need_requester=True, keep_hover=False):
+        """Bring the supervisor to ACTIVE. With keep_hover the stand-in requester (if one was
+        needed) stays on in self.hover; run() stops it after the scenario."""
         s = self.status.wait(lambda s: True, 2.0)
         if s and s['phase'] == 'ACTIVE':
             return True
@@ -129,7 +138,9 @@ class Tester:
         else:
             self.say('PILOT: engage OFFBOARD with the RC switch now (waiting 60 s)')
         ok = self.status.wait(lambda s: s['phase'] == 'ACTIVE', 60) is not None
-        if hover:
+        if hover and keep_hover and ok:
+            self.hover = hover
+        elif hover:
             hover.running = False
         return ok
 
@@ -324,10 +335,16 @@ class Tester:
                 results.append((name, True, 'SKIP: simulation only'))
                 continue
             if not self.ensure_active(need_requester=name not in ('tracker_freeze',
-                                                                  'tracker_kill')):
+                                                                  'tracker_kill'),
+                                      keep_hover=name in self.KEEP_HOVER):
                 results.append((name, False, 'could not reach ACTIVE'))
                 continue
-            ok, detail = getattr(self, name)()
+            try:
+                ok, detail = getattr(self, name)()
+            finally:
+                if self.hover:
+                    self.hover.running = False
+                    self.hover = None
             results.append((name, ok, detail))
             self.bb.write('result', scenario=name, ok=ok, detail=detail)
             self.say(f'{"PASS" if ok else "FAIL"}: {detail}')

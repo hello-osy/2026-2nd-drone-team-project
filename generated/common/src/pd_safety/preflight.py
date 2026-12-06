@@ -80,6 +80,19 @@ class Report:
         return all(ok for ok, _, _ in self.rows)
 
 
+def position_check(pf, pos_ok):
+    """(ok, item, detail) for the position row. A manual_only stage (indoor without a flow
+    sensor) needs the position to be INVALID: then core.telemetry_valid keeps the supervisor
+    from ever consenting to OFFBOARD. A valid position there means the stage config no longer
+    matches the hardware (e.g. a flow sensor was added) and must be reviewed first."""
+    if pf.get('manual_only', False):
+        return (not pos_ok, 'position (manual-only)',
+                'valid: hardware changed? review limits, then set manual_only = false' if pos_ok
+                else 'invalid, as required: no OFFBOARD possible (shadow mode only)')
+    return (pos_ok, 'telemetry valid (verified)',
+            'valid' if pos_ok else 'invalid (EKF not converged / no home / flow sensor?)')
+
+
 def nesting_checks(stage, params, report):
     """Supervisor envelope strictly inside PX4's limits: decided by SafetyConfig.NestedInPx4."""
     l = stage.limits
@@ -145,9 +158,7 @@ def main():
         report.add(not pf.get('require_battery', True), 'battery', 'no battery data')
     else:
         report.add(v.battery_pct >= min_bat, 'battery', f'{v.battery_pct:.0f}% (min {min_bat:.0f}%)')
-    pos_ok = core.telemetry_valid(v, stage.limits)
-    report.add(pos_ok, 'telemetry valid (verified)',
-               'valid' if pos_ok else 'invalid (EKF not converged / no home / flow sensor?)')
+    report.add(*position_check(pf, core.telemetry_valid(v, stage.limits)))
     if pf.get('require_gps', False):
         min_sat = int(pf.get('min_satellites', 10))
         report.add(v.gps_fix >= 3 and v.satellites >= min_sat, 'GPS',
