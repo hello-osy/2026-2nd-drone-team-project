@@ -51,9 +51,9 @@ down_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-vid
 # through the tracker's web server (/down.mjpg, /raw.mjpg, /snapshot.jpg), never the device.
 rotation_deg = 270              # rotate 90° left (CCW); same value verified indoors
 flip = false
-weights = "../../concept_design/models/soccer_yolo_real_v1.pt"   # phone-screen footage via this camera (see .json): verify on the real ball, then retrain
+weights = "../../concept_design/models/soccer_yolo_real_v2.pt"   # phone-screen footage via this camera (see .json): verify on the real ball, then retrain
 device = "cuda:0"
-imgsz = 640                     # real_v1 is trained and validated at 640; small balls vanish at 320
+imgsz = 640                     # real_v2 is trained and validated at 640; small balls vanish at 320
 conf = 0.35
 hfov_rad = 1.2                  # TODO measure: FOV across the ROTATED frame (480 px wide = the camera's vertical FOV at 640x480), radians
 gain = 0.6
