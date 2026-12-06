@@ -1,5 +1,6 @@
 """Trusted Python around the core: unit conversion, config files, parsers, small helpers."""
 import math
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -231,6 +232,8 @@ class Helpers(unittest.TestCase):
             self.assertIsNone(read_pid(d, 'requester'))                     # no file
             (Path(d) / 'requester.pid').write_text(str(os.getpid()))
             self.assertEqual(read_pid(d, 'requester'), os.getpid())        # alive
+            if not os.path.isdir('/proc'):
+                return                         # zombie detection needs Linux /proc
             child = subprocess.Popen([sys.executable, '-c', 'pass'])       # exits, not reaped
             time.sleep(0.5)
             (Path(d) / 'requester.pid').write_text(str(child.pid))
@@ -309,6 +312,7 @@ except ImportError:
 
 @unittest.skipUnless(HAVE_CV2, 'needs OpenCV (tracker venv)')
 class TrackerCamera(unittest.TestCase):
+    @unittest.skipUnless(os.path.isdir('/proc'), 'needs Linux /proc')
     def test_device_holders_names_the_other_process(self):
         import subprocess, tempfile
         from pd_tracker.camera import device_holders

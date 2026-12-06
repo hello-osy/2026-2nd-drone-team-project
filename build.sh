@@ -48,17 +48,18 @@ OWNERS="$STAGE/.owners"          # "<output path>\t<source>" for conflict detect
 : > "$OWNERS"
 
 # ---- 1. Dafny: verify everything, then translate ----------------------------------
-mapfile -t DFY < <(find "$V" -type f -name '*.dfy' | sort)
+# No mapfile: macOS ships bash 3.2. Paths here never contain newlines.
+DFY=(); while IFS= read -r f; do DFY+=("$f"); done < <(find "$V" -type f -name '*.dfy' | sort)
 if (( ${#DFY[@]} )); then
   command -v "$DAFNY" >/dev/null || die "${#DFY[@]} .dfy files but '$DAFNY' not found (install Dafny 4.11.0)"
   echo "[build] dafny verify (${#DFY[@]} files)"
   "$DAFNY" verify "${DFY[@]}" || die 'verification failed: nothing generated'
   # All .dfy files of one folder form one Dafny program -> one Python package folder
   # (module SafetyCore -> SafetyCore.py, plus the _dafny / System_ runtime).
-  mapfile -t DIRS < <(printf '%s\n' "${DFY[@]}" | xargs -n1 dirname | sort -u)
+  DIRS=(); while IFS= read -r d; do DIRS+=("$d"); done < <(printf '%s\n' "${DFY[@]}" | xargs -n1 dirname | sort -u)
   for dir in "${DIRS[@]}"; do
     reldir=${dir#"$V"}; reldir=${reldir#/}; pre=${reldir:+$reldir/}
-    mapfile -t FILES < <(find "$dir" -maxdepth 1 -type f -name '*.dfy' | sort)
+    FILES=(); while IFS= read -r f; do FILES+=("$f"); done < <(find "$dir" -maxdepth 1 -type f -name '*.dfy' | sort)
     work="$STAGE/.dafny/${pre}program"
     mkdir -p "$(dirname "$work")"
     "$DAFNY" translate py --no-verify --include-runtime --output "$work" "${FILES[@]}" >/dev/null
