@@ -11,6 +11,12 @@ BAT1_A_PER_V       36.36752 # factory value of the power module. Recalibrate aft
 
 # --- GPS required ---
 COM_ARM_WO_GPS     0
+# The indoor set turns these off, and params.sh only writes what a file lists, so the outdoor
+# set must turn them back on (PX4 v1.16 defaults) or GPS stays unused after an indoor write.
+EKF2_GPS_CTRL      7       # lon/lat + altitude + 3D velocity
+EKF2_HGT_REF       1       # GPS
+EKF2_OF_CTRL       1
+EKF2_RNG_CTRL      1
 
 # --- Jetson link on TELEM2 ---
 MAV_1_CONFIG       102
