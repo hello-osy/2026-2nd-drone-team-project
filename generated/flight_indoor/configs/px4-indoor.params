@@ -40,12 +40,24 @@ MAV_0_RATE         0       # TELEM1 radio: 0 = auto (~half of 57600 baud). The d
 UXRCE_DDS_CFG      0
 
 # --- L1: pilot always wins ---
-# No RC transmitter yet: the pilot flies a gamepad through QGC (MANUAL_CONTROL over the 433 MHz
-# telemetry radio). PX4 treats it like RC: no input for COM_RC_LOSS_T -> NAV_RCL_ACT (Land; indoors,
-# without a position, that is a plain descent). The kill is a QGC "Emergency Stop" button and shares
-# that radio: if the radio drops, only the automatic descent is left. Net or tether, always.
-# Back to RC: COM_RC_IN_MODE 0, RC_MAP_KILL_SW >0, and pilot_input = "rc" in stage.toml.
-COM_RC_IN_MODE     1       # joystick only (stage.toml pilot_input = "joystick")
+# RC transmitter fitted (2026-12-09): the sticks come from the RC receiver only, as outdoors.
+# The QGC gamepad is ignored (QGC still changes modes and has its Emergency Stop button).
+# Back to a gamepad without RC: COM_RC_IN_MODE 1, drop RC_MAP_KILL_SW, pilot_input = "joystick".
+COM_RC_IN_MODE     0       # RC transmitter only (stage.toml pilot_input = "rc")
+RC_MAP_KILL_SW     >0      # set by hand in QGC (Radio / Flight Modes): the kill switch channel
+# Kill switch latches (user's choice 2026-12-09): PX4's default (5 s) restarts the motors if the
+# switch is flipped back within 5 s. With 0.1 s the vehicle DISARMS as soon as the switch is
+# on, so the motors stay off until it is armed again. The price: a kill flipped by mistake in
+# the air cannot be taken back. 0.1 rather than 0, so that it cannot be read as "never".
+COM_KILL_DISARM    0.1
+# Arm / disarm with the sticks (no arm switch is mapped): left stick bottom-right for 1 s arms,
+# bottom-left disarms. The right stick must be centred or PX4 ignores the gesture silently.
+# The FC had this at 0 (2026-12-09): nothing could arm it from the transmitter.
+MAN_ARM_GESTURE    1
+# Mode switch, middle position: indoors there is no GPS, so Position cannot work: Altitude.
+# The outdoor set writes 2 (Position) to the same slot, so each set makes the switch right.
+# The Return position of the switch does nothing useful indoors: do not use it.
+COM_FLTMODE4       1       # Altitude
 COM_RC_OVERRIDE    3
 COM_RC_LOSS_T      0.5
 NAV_RCL_ACT        3       # manual control (gamepad) loss indoors: Land

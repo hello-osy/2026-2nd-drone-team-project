@@ -14,23 +14,28 @@ module SafetyCore {
   datatype Phase = Disarmed | Standby | Active | Braking | Latched
 
   datatype HealthProblem = PosInvalid | NotInAir | BatteryLow | OutsideFence | AltitudeOutOfBand
+                         | StickStale
 
   datatype Reason =
     | Start | Armed | DisarmedNow | HeartbeatLost
     | NotReady(problem: HealthProblem) | Ready | NoConsent(problem: HealthProblem)
     | PilotEngaged | ModeChanged | Forwarding | Fault(problem: HealthProblem)
     | RequestStale | BrakeDone | Reengage
-    | EngagedBeforeReady
+    | EngagedBeforeReady | PilotSticks
 
   // Raw telemetry as the I/O shell received it. Ages in ms (a huge age = never received).
   //  batteryPct  : PX4 battery_remaining, < 0 = unknown
   //  batteryAge  : ms since the last battery report (huge = never)
   //  batteryWarn : PX4 reports the battery LOW/CRITICAL/EMERGENCY/FAILED/UNHEALTHY
+  //  stickZ      : pilot's throttle stick, -1000 (down) .. 1000 (up), 0 = centre
+  //  stickMove   : largest roll / pitch / yaw stick deflection, 0 .. 1000
+  //  stickAge    : ms since the last stick report (huge = never)
   datatype Vehicle = Vehicle(
     heartbeatAge: int, posAge: int, homeKnown: bool,
     armed: bool, inAir: bool, offboard: bool,
     posN: int, posE: int, alt: int, velN: int, velE: int, yaw: int,
-    batteryPct: int, batteryAge: int, batteryWarn: bool)
+    batteryPct: int, batteryAge: int, batteryWarn: bool,
+    stickZ: int, stickMove: int, stickAge: int)
 
   // A requester's wish in the local NED frame. stamp: requester clock (same host), ms.
   datatype Request = Request(stamp: int, vn: int, ve: int, alt: Option<int>)
@@ -41,16 +46,20 @@ module SafetyCore {
   datatype State = State(
     phase: Phase, reason: Reason, yawLock: int,
     lastVn: int, lastVe: int, lastT: int, hasLast: bool,
-    brakeUntil: int, latchedAt: int)
+    brakeUntil: int, latchedAt: int,
+    altLock: int)            // altitude held in ACTIVE (mm): the altitude at hand-over, then moved
+                             // by the pilot's throttle stick
 
   datatype Out = Out(phase: Phase, cmd: Option<Command>, reason: Reason, shadow: Option<Command>)
 
-  function Init(): State { State(Disarmed, Start, 0, 0, 0, 0, false, 0, 0) }
+  function Init(): State { State(Disarmed, Start, 0, 0, 0, 0, false, 0, 0, 0) }
 
   const MAX_POS_MM: int := 10_000_000
   const MAX_ALT_MM: int := 1_000_000
   const MAX_VEL_MMS: int := 100_000
   const FUTURE_TOLERANCE_MS: int := 50
+  const STICK_DEAD: int := 200         // throttle within +-20 % of centre: hold the altitude
+  const STICK_TAKEOVER: int := 300     // roll / pitch / yaw beyond 30 %: the pilot is steering
 
   // ---------------------------------------------------------------- predicates
   predicate LinkFresh(v: Vehicle, L: Limits) { 0 <= v.heartbeatAge <= L.heartbeatTimeout }
@@ -79,12 +88,20 @@ module SafetyCore {
        else !L.requireBattery
   }
 
+  predicate StickFresh(v: Vehicle, L: Limits) { 0 <= v.stickAge <= L.telemetryTimeout }
+
+  // The pilot moves roll, pitch or yaw while we are flying: that is a take-over.
+  predicate Steering(v: Vehicle, L: Limits) {
+    L.requireSticks && StickFresh(v, L) && v.stickMove > STICK_TAKEOVER
+  }
+
   function Health(v: Vehicle, L: Limits): Option<HealthProblem> {
     if !TelemetryValid(v, L) then Some(PosInvalid)
     else if !v.inAir then Some(NotInAir)
     else if !BatteryOk(v, L) then Some(BatteryLow)
     else if !InsideHardFence(v, L) then Some(OutsideFence)
     else if !(L.altMin - L.altMargin <= v.alt <= L.altMax + L.altMargin) then Some(AltitudeOutOfBand)
+    else if L.requireSticks && !StickFresh(v, L) then Some(StickStale)
     else None
   }
 
@@ -126,6 +143,7 @@ module SafetyCore {
         else !L.requireBattery)
     && L.fenceNLo <= v.posN <= L.fenceNHi && L.fenceELo <= v.posE <= L.fenceEHi
     && L.altMin - L.altMargin <= v.alt <= L.altMax + L.altMargin
+    && (L.requireSticks ==> 0 <= v.stickAge <= L.telemetryTimeout)
   }
 
   predicate SafeOut(o: Out, v: Vehicle, L: Limits) {
@@ -250,10 +268,69 @@ module SafetyCore {
     if w != 0 { SquareMonoAbs(w, v); }
   }
 
-  function AltTarget(r: Request, L: Limits): int
+  // Altitude to hold: the requester's (missions), else the locked one; always inside the band.
+  function AltTarget(r: Request, lock: int, L: Limits): int
     requires Valid(L)
   {
-    Clamp(if r.alt.Some? then r.alt.value else L.altTarget, L.altMin, L.altMax)
+    Clamp(if r.alt.Some? then r.alt.value else lock, L.altMin, L.altMax)
+  }
+
+  // Pilot's vertical wish from the throttle stick, mm/s, + = up. Zero inside the dead zone,
+  // then linear up to maxZSpeed at full stick. Zero when sticks are not used or stale.
+  function PilotClimb(v: Vehicle, L: Limits): int
+    requires Valid(L)
+  {
+    if !L.requireSticks || !StickFresh(v, L) then 0
+    else
+      var z := Clamp(v.stickZ, -1000, 1000);
+      if z > STICK_DEAD then (z - STICK_DEAD) * L.maxZSpeed / (1000 - STICK_DEAD)
+      else if z < -STICK_DEAD then -((-z - STICK_DEAD) * L.maxZSpeed / (1000 - STICK_DEAD))
+      else 0
+  }
+
+  lemma PilotClimbProps(v: Vehicle, L: Limits)
+    requires Valid(L)
+    ensures var c := PilotClimb(v, L);
+      && -L.maxZSpeed <= c <= L.maxZSpeed
+      && (c > 0 ==> v.stickZ > STICK_DEAD) && (c < 0 ==> v.stickZ < -STICK_DEAD)
+      && (c != 0 ==> L.requireSticks && StickFresh(v, L))
+      && (L.requireSticks && StickFresh(v, L) && v.stickZ >= 1000 ==> c == L.maxZSpeed)
+      && (L.requireSticks && StickFresh(v, L) && v.stickZ <= -1000 ==> c == -L.maxZSpeed)
+  {
+    var z := Clamp(v.stickZ, -1000, 1000);
+    if z > STICK_DEAD {
+      MulNonNeg(z - STICK_DEAD, L.maxZSpeed);
+      MulLeftMono(L.maxZSpeed, z - STICK_DEAD, 800);
+      DivLe((z - STICK_DEAD) * L.maxZSpeed, 800, L.maxZSpeed);
+    } else if z < -STICK_DEAD {
+      MulNonNeg(-z - STICK_DEAD, L.maxZSpeed);
+      MulLeftMono(L.maxZSpeed, -z - STICK_DEAD, 800);
+      DivLe((-z - STICK_DEAD) * L.maxZSpeed, 800, L.maxZSpeed);
+    }
+  }
+
+  // The held altitude after this cycle: moved by the pilot's wish for the time since the last
+  // cycle (at most 200 ms, so a stalled loop cannot jump), and kept inside the band.
+  function LockStep(s: State, now: int, v: Vehicle, L: Limits): int
+    requires Valid(L)
+  {
+    var dt := if s.hasLast then Clamp(now - s.lastT, 0, 200) else 0;
+    Clamp(s.altLock + DivTrunc(PilotClimb(v, L) * dt, 1000), L.altMin, L.altMax)
+  }
+
+  // What the altitude lock does: stays inside the band; does not move while the throttle is
+  // centred (or sticks are not used); moves only in the direction the stick points.
+  lemma LockStepProps(s: State, now: int, v: Vehicle, L: Limits)
+    requires Valid(L)
+    ensures var k := LockStep(s, now, v, L); var k0 := Clamp(s.altLock, L.altMin, L.altMax);
+      && L.altMin <= k <= L.altMax
+      && (PilotClimb(v, L) == 0 || !s.hasLast || now <= s.lastT ==> k == k0)
+      && (PilotClimb(v, L) > 0 ==> k >= k0)
+      && (PilotClimb(v, L) < 0 ==> k <= k0)
+  {
+    var dt := if s.hasLast then Clamp(now - s.lastT, 0, 200) else 0;
+    var c := PilotClimb(v, L);
+    if c >= 0 { MulNonNeg(c, dt); } else { MulNonPos(dt, c); assert c * dt == dt * c; }
   }
 
   // Largest change of a commanded horizontal component in this cycle (mm/s).
@@ -278,7 +355,7 @@ module SafetyCore {
     var fn := FenceAxis(v.posN, an, L.fenceNLo, L.fenceNHi, L.fenceMargin, L.maxXyAccel);  // 3. fence
     var fe := FenceAxis(v.posE, ae, L.fenceELo, L.fenceEHi, L.fenceMargin, L.maxXyAccel);
     var c := LimitNorm(fn, fe, L.maxXySpeed);                             // 4. ceiling again
-    var vd := Clamp(L.altKpMilli * (v.alt - AltTarget(r, L)) / 1000, -L.maxZSpeed, L.maxZSpeed);
+    var vd := Clamp(L.altKpMilli * (v.alt - AltTarget(r, s.altLock, L)) / 1000, -L.maxZSpeed, L.maxZSpeed);
     Command(c.0, c.1, vd, yaw)
   }
 
@@ -299,7 +376,7 @@ module SafetyCore {
     var c := LimitNorm(fn, fe, L.maxXySpeed);
     AxisFenceMono(v.posN, fn, c.0, L.fenceNLo, L.fenceNHi, L.fenceMargin, L.maxXyAccel);
     AxisFenceMono(v.posE, fe, c.1, L.fenceELo, L.fenceEHi, L.fenceMargin, L.maxXyAccel);
-    var target := AltTarget(r, L);
+    var target := AltTarget(r, s.altLock, L);
     if v.alt >= L.altMax { MulNonNeg(L.altKpMilli, v.alt - target); }
     if v.alt <= L.altMin { MulNonPos(L.altKpMilli, v.alt - target); }
   }
@@ -351,9 +428,9 @@ module SafetyCore {
   lemma ComputeCmdAltitude(s: State, now: int, v: Vehicle, r: Request, L: Limits, yaw: int)
     requires Valid(L)
     ensures var c := ComputeCmd(s, now, v, r, L, yaw);
-      var target := AltTarget(r, L);
+      var target := AltTarget(r, s.altLock, L);
       && L.altMin <= target <= L.altMax
-      && (r.alt.None? ==> target == L.altTarget)
+      && (r.alt.None? ==> target == Clamp(s.altLock, L.altMin, L.altMax))
       && (r.alt.Some? && L.altMin <= r.alt.value <= L.altMax ==> target == r.alt.value)
       && (v.alt == target ==> c.vd == 0)
       && (v.alt < target ==> c.vd < 0)
@@ -361,7 +438,7 @@ module SafetyCore {
       && (L.altKpMilli * (v.alt - target) >= 1000 ==> c.vd > 0)
   {
     reveal ComputeCmd();
-    var e := v.alt - AltTarget(r, L);
+    var e := v.alt - AltTarget(r, s.altLock, L);
     if e < 0 { MulLeftMono(L.altKpMilli, e, -1); }
     if e > 0 { MulNonNeg(L.altKpMilli, e); }
   }
@@ -394,6 +471,7 @@ module SafetyCore {
     requires Valid(L) && s.phase == Active
   {
     if !v.offboard then Latch(s, now, ModeChanged)
+    else if Steering(v, L) then Latch(s, now, PilotSticks)   // the pilot steers: go silent at once
     else
       var prob := Health(v, L);
       if prob.Some? then
@@ -401,9 +479,27 @@ module SafetyCore {
       else if req.None? || !Fresh(req.value, now, L) then
         StepBraking(s.(phase := Braking, reason := RequestStale, brakeUntil := now + L.brakeTime), now, v, L)
       else
-        var c := ComputeCmd(s, now, v, req.value, L, s.yawLock);
-        var s2 := s.(reason := Forwarding, lastVn := c.vn, lastVe := c.ve, lastT := now, hasLast := true);
+        var s1 := s.(altLock := LockStep(s, now, v, L));       // throttle stick moves the held altitude
+        var c := ComputeCmd(s1, now, v, req.value, L, s.yawLock);
+        var s2 := s1.(reason := Forwarding, lastVn := c.vn, lastVe := c.ve, lastT := now, hasLast := true);
         (s2, Out(Active, Some(c), Forwarding, None))
+  }
+
+  // The state in which ACTIVE starts: heading and altitude locked to where the vehicle is now
+  // (the altitude inside the band), accel history = the measured velocity.
+  function Engaged(s: State, now: int, v: Vehicle, L: Limits): State
+    requires Valid(L)
+  {
+    s.(phase := Active, reason := PilotEngaged, yawLock := v.yaw,
+       lastVn := v.velN, lastVe := v.velE, lastT := now, hasLast := true,
+       altLock := Clamp(v.alt, L.altMin, L.altMax))
+  }
+
+  // What the shadow command is computed from: no accel history, altitude as at a hand-over now.
+  function ShadowState(s: State, v: Vehicle, L: Limits): State
+    requires Valid(L)
+  {
+    s.(hasLast := false, altLock := Clamp(v.alt, L.altMin, L.altMax))
   }
 
   function StepStandby(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits): (State, Out)
@@ -417,7 +513,7 @@ module SafetyCore {
         // shadow = the request after the speed and fence limits only (no accel history), so the
         // same picture always shows the same arrow
         var shadow := if req.Some? && Fresh(req.value, now, L)
-                      then Some(ComputeCmd(s.(hasLast := false), now, v, req.value, L, v.yaw)) else None;
+                      then Some(ComputeCmd(ShadowState(s, v, L), now, v, req.value, L, v.yaw)) else None;
         (s.(reason := Ready), Out(Standby, Some(Command(0, 0, 0, v.yaw)), Ready, shadow))
     else if prob.Some? then
       Latch(s, now, NoConsent(prob.value))    // OFFBOARD without our consent: stay out of it
@@ -427,8 +523,7 @@ module SafetyCore {
       // did not hand over to THIS supervisor, so stay out until disarm (or re-engage).
       Latch(s, now, EngagedBeforeReady)
     else
-      StepActive(s.(phase := Active, reason := PilotEngaged, yawLock := v.yaw,
-                    lastVn := v.velN, lastVe := v.velE, lastT := now, hasLast := true), now, v, req, L)
+      StepActive(Engaged(s, now, v, L), now, v, req, L)
   }
 
   function Step(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits): (State, Out)
@@ -469,6 +564,7 @@ module SafetyCore {
     ensures Health(v, L) == Some(OutsideFence) ==> !InsideHardFence(v, L)
     ensures Health(v, L) == Some(AltitudeOutOfBand) ==>
               v.alt < L.altMin - L.altMargin || v.alt > L.altMax + L.altMargin
+    ensures Health(v, L) == Some(StickStale) ==> L.requireSticks && !StickFresh(v, L)
   {}
 
   lemma StepActiveProps(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
@@ -481,7 +577,7 @@ module SafetyCore {
     if v.offboard && Health(v, L).None? {
       HealthyWhenNoProblem(v, L);
       if req.Some? && Fresh(req.value, now, L) {
-        ComputeCmdSafe(s, now, v, req.value, L, s.yawLock);
+        ComputeCmdSafe(s.(altLock := LockStep(s, now, v, L)), now, v, req.value, L, s.yawLock);
       }
     }
   }
@@ -494,8 +590,7 @@ module SafetyCore {
       && (o.phase == Active ==> ActiveHealthy(v, L))
   {
     if v.offboard && Health(v, L).None? && s.reason == Ready {
-      StepActiveProps(s.(phase := Active, reason := PilotEngaged, yawLock := v.yaw,
-                         lastVn := v.velN, lastVe := v.velE, lastT := now, hasLast := true), now, v, req, L);
+      StepActiveProps(Engaged(s, now, v, L), now, v, req, L);
     }
   }
 
@@ -564,7 +659,7 @@ module SafetyCore {
     || !LinkFresh(v, L) || !v.armed
     || s.phase == Braking
     || (s.phase == Latched && !ReengageDue(s, now, v, L))
-    || (s.phase == Active && (!v.offboard || Health(v, L).Some?))
+    || (s.phase == Active && (!v.offboard || Steering(v, L) || Health(v, L).Some?))
   }
 
   lemma ArbitrationSafetyWins(s: State, now: int, v: Vehicle, r1: Option<Request>, r2: Option<Request>, L: Limits)
@@ -622,8 +717,8 @@ module SafetyCore {
     HealthExact(v, L);
     if FreshReq(req, now, L) {
       var s1 := if s.phase == Disarmed then s.(phase := Standby, reason := Armed) else s;
-      ComputeCmdSafe(s1.(hasLast := false), now, v, req.value, L, v.yaw);
-      ComputeCmdShape(s1.(hasLast := false), now, v, req.value, L, v.yaw);
+      ComputeCmdSafe(ShadowState(s1, v, L), now, v, req.value, L, v.yaw);
+      ComputeCmdShape(ShadowState(s1, v, L), now, v, req.value, L, v.yaw);
     }
   }
 
@@ -648,12 +743,6 @@ module SafetyCore {
     HealthExact(v, L);
   }
 
-  // The state in which ACTIVE starts: heading locked, accel history = the measured velocity.
-  function Engaged(s: State, now: int, v: Vehicle): State {
-    s.(phase := Active, reason := PilotEngaged, yawLock := v.yaw,
-       lastVn := v.velN, lastVe := v.velE, lastT := now, hasLast := true)
-  }
-
   // 5b. OFFBOARD and healthy, but the previous cycle was not "STANDBY, ready": latched, silent.
   //     ACTIVE can only be entered from a cycle in which the pilot was flying and we were ready.
   lemma OutEngagedBeforeReady(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
@@ -666,37 +755,52 @@ module SafetyCore {
     HealthExact(v, L);
   }
 
-  // 6. The pilot engages OFFBOARD, healthy, fresh request: ACTIVE and forwarding at once.
+  // 6. The pilot engages OFFBOARD, healthy, fresh request: ACTIVE and forwarding at once. The
+  //    altitude held is the altitude at this moment (inside the band), not a configured one.
   lemma OutEngage(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L) && LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L)
-    requires FreshReq(req, now, L)
-    ensures var e := Engaged(s, now, v);
+    requires !Steering(v, L) && FreshReq(req, now, L)
+    ensures var e := Engaged(s, now, v, L);
       var c := ComputeCmd(e, now, v, req.value, L, v.yaw);
-      Step(s, now, v, req, L)
+      && e.altLock == Clamp(v.alt, L.altMin, L.altMax)
+      && Step(s, now, v, req, L)
         == (e.(reason := Forwarding, lastVn := c.vn, lastVe := c.ve), Out(Active, Some(c), Forwarding, None))
   {
     HealthExact(v, L);
+    LockStepProps(Engaged(s, now, v, L), now, v, L);
   }
 
   // 7. The pilot engages but there is no fresh request: brake (hold still), never guess.
   lemma OutEngageNoRequest(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L) && LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L)
-    requires !FreshReq(req, now, L)
+    requires !Steering(v, L) && !FreshReq(req, now, L)
     ensures Step(s, now, v, req, L)
-         == (Engaged(s, now, v).(phase := Braking, reason := RequestStale, brakeUntil := now + L.brakeTime),
+         == (Engaged(s, now, v, L).(phase := Braking, reason := RequestStale, brakeUntil := now + L.brakeTime),
              Out(Braking, Some(Command(0, 0, 0, v.yaw)), RequestStale, None))
   {
     HealthExact(v, L);
   }
 
-  // 8. ACTIVE, everything fine: the limited request goes out, heading stays locked, and only
-  //    the accel history changes in the state.
+  // 7b. OFFBOARD switched on with roll / pitch / yaw deflected: the pilot is steering, stay out.
+  lemma OutEngageSteering(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
+    requires Valid(L) && LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L)
+    requires Steering(v, L)
+    ensures Step(s, now, v, req, L)
+         == (Engaged(s, now, v, L).(phase := Latched, reason := PilotSticks, latchedAt := now),
+             Out(Latched, None, PilotSticks, None))
+  {
+    HealthExact(v, L);
+  }
+
+  // 8. ACTIVE, everything fine: the limited request goes out, heading stays locked, and in the
+  //    state only the accel history and the held altitude (throttle stick, LockStepProps) change.
   lemma OutForward(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L) && LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && Healthy(v, L)
-    requires FreshReq(req, now, L)
-    ensures var c := ComputeCmd(s, now, v, req.value, L, s.yawLock);
+    requires !Steering(v, L) && FreshReq(req, now, L)
+    ensures var s1 := s.(altLock := LockStep(s, now, v, L));
+      var c := ComputeCmd(s1, now, v, req.value, L, s.yawLock);
       Step(s, now, v, req, L)
-        == (s.(reason := Forwarding, lastVn := c.vn, lastVe := c.ve, lastT := now, hasLast := true),
+        == (s1.(reason := Forwarding, lastVn := c.vn, lastVe := c.ve, lastT := now, hasLast := true),
             Out(Active, Some(c), Forwarding, None))
   {
     HealthExact(v, L);
@@ -706,7 +810,7 @@ module SafetyCore {
   //    A health fault is reported in preference to a stale request.
   lemma OutBrake(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
     requires Valid(L) && LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard
-    requires !(Healthy(v, L) && FreshReq(req, now, L))
+    requires !Steering(v, L) && !(Healthy(v, L) && FreshReq(req, now, L))
     ensures var why := if Health(v, L).Some? then Fault(Health(v, L).value) else RequestStale;
       Step(s, now, v, req, L)
         == (s.(phase := Braking, reason := why, brakeUntil := now + L.brakeTime),
@@ -714,6 +818,16 @@ module SafetyCore {
   {
     HealthExact(v, L);
   }
+
+  // 9b. ACTIVE and the pilot moves roll / pitch / yaw: latched, silent at once (no braking
+  //     phase: nothing of ours may fight the pilot). Whatever else is wrong does not matter.
+  lemma OutPilotSteers(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
+    requires Valid(L) && LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard
+    requires Steering(v, L)
+    ensures Step(s, now, v, req, L)
+         == (s.(phase := Latched, reason := PilotSticks, latchedAt := now),
+             Out(Latched, None, PilotSticks, None))
+  {}
 
   // 10. The pilot leaves OFFBOARD while ACTIVE or BRAKING: latched, silent at once.
   lemma OutPilotTookOver(s: State, now: int, v: Vehicle, req: Option<Request>, L: Limits)
@@ -763,10 +877,12 @@ module SafetyCore {
       || (LinkFresh(v, L) && v.armed && Waiting(s) && !v.offboard && !Healthy(v, L))    // 4
       || (LinkFresh(v, L) && v.armed && Waiting(s) && v.offboard && !Healthy(v, L))     // 5
       || (LinkFresh(v, L) && v.armed && Waiting(s) && v.offboard && Healthy(v, L) && !WasReady(s))            // 5b
-      || (LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L) && FreshReq(req, now, L))   // 6
-      || (LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L) && !FreshReq(req, now, L))  // 7
-      || (LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && Healthy(v, L) && FreshReq(req, now, L))      // 8
-      || (LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && !(Healthy(v, L) && FreshReq(req, now, L)))   // 9
+      || (LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L) && !Steering(v, L) && FreshReq(req, now, L))   // 6
+      || (LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L) && !Steering(v, L) && !FreshReq(req, now, L))  // 7
+      || (LinkFresh(v, L) && v.armed && WasReady(s) && v.offboard && Healthy(v, L) && Steering(v, L))                             // 7b
+      || (LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && !Steering(v, L) && Healthy(v, L) && FreshReq(req, now, L))      // 8
+      || (LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && !Steering(v, L) && !(Healthy(v, L) && FreshReq(req, now, L)))   // 9
+      || (LinkFresh(v, L) && v.armed && s.phase == Active && v.offboard && Steering(v, L))                                                 // 9b
       || (LinkFresh(v, L) && v.armed && !v.offboard && (s.phase == Active || s.phase == Braking))                       // 10
       || (LinkFresh(v, L) && v.armed && s.phase == Braking && v.offboard && BrakeWindow(s, now, L))                     // 11
       || (LinkFresh(v, L) && v.armed && s.phase == Braking && v.offboard && !BrakeWindow(s, now, L))                    // 12
@@ -779,8 +895,8 @@ module SafetyCore {
     LinkFresh(v, L) && v.armed &&
     match s.phase
       case Disarmed => Healthy(v, L) && !v.offboard
-      case Standby => Healthy(v, L) && (!v.offboard || s.reason == Ready)
-      case Active => v.offboard
+      case Standby => Healthy(v, L) && (!v.offboard || (s.reason == Ready && !Steering(v, L)))
+      case Active => v.offboard && !Steering(v, L)
       case Braking => v.offboard && BrakeWindow(s, now, L)
       case Latched => ReengageDue(s, now, v, L) && Healthy(v, L)
   }

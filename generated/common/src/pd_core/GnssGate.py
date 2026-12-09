@@ -65,7 +65,7 @@ class default__:
         if (G).required:
             d_0_dt__update__tmp_h0_ = v
             d_1_dt__update_hhomeKnown_h0_ = ((v).homeKnown) and (default__.GnssOk(g, G))
-            return SafetyCore.Vehicle_Vehicle((d_0_dt__update__tmp_h0_).heartbeatAge, (d_0_dt__update__tmp_h0_).posAge, d_1_dt__update_hhomeKnown_h0_, (d_0_dt__update__tmp_h0_).armed, (d_0_dt__update__tmp_h0_).inAir, (d_0_dt__update__tmp_h0_).offboard, (d_0_dt__update__tmp_h0_).posN, (d_0_dt__update__tmp_h0_).posE, (d_0_dt__update__tmp_h0_).alt, (d_0_dt__update__tmp_h0_).velN, (d_0_dt__update__tmp_h0_).velE, (d_0_dt__update__tmp_h0_).yaw, (d_0_dt__update__tmp_h0_).batteryPct, (d_0_dt__update__tmp_h0_).batteryAge, (d_0_dt__update__tmp_h0_).batteryWarn)
+            return SafetyCore.Vehicle_Vehicle((d_0_dt__update__tmp_h0_).heartbeatAge, (d_0_dt__update__tmp_h0_).posAge, d_1_dt__update_hhomeKnown_h0_, (d_0_dt__update__tmp_h0_).armed, (d_0_dt__update__tmp_h0_).inAir, (d_0_dt__update__tmp_h0_).offboard, (d_0_dt__update__tmp_h0_).posN, (d_0_dt__update__tmp_h0_).posE, (d_0_dt__update__tmp_h0_).alt, (d_0_dt__update__tmp_h0_).velN, (d_0_dt__update__tmp_h0_).velE, (d_0_dt__update__tmp_h0_).yaw, (d_0_dt__update__tmp_h0_).batteryPct, (d_0_dt__update__tmp_h0_).batteryAge, (d_0_dt__update__tmp_h0_).batteryWarn, (d_0_dt__update__tmp_h0_).stickZ, (d_0_dt__update__tmp_h0_).stickMove, (d_0_dt__update__tmp_h0_).stickAge)
         elif True:
             return v
 

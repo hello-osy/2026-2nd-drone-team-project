@@ -291,6 +291,7 @@ def main():
                       'command': cmd, 'shadow': shadow,
                       'request': {'source': req.source, 'age': round(now - req.stamp, 3),
                                   'note': req.note} if req else None,
+                      'alt_lock': state.altLock / 1000.0,       # altitude held in ACTIVE (m)
                       'limits': {'max_xy_speed': limits.max_xy_speed,
                                  'alt_target': limits.alt_target},
                       'flow': {'sent': flow.sent, 'dropped': flow.dropped,

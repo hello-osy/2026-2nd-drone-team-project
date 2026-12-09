@@ -14,19 +14,25 @@ baud = 921600
 max_xy_speed = 0.7
 max_xy_accel = 1.0
 max_z_speed = 0.4
-alt_target = 4.0
-alt_min = 3.0
+# Altitude in OFFBOARD: the altitude at hand-over is held (clamped into alt_min..alt_max), and the
+# pilot's throttle stick moves it (require_sticks). Below alt_min - alt_margin = 2.0 m (or above
+# 6.5 m) the supervisor brakes and stops; PX4 then switches to Position (COM_OBL_RC_ACT 0).
+alt_target = 4.0                # only for requests that carry no altitude AND no lock (unused in flight)
+alt_min = 2.5
 alt_max = 6.0
-alt_margin = 0.7
+alt_margin = 0.5
 fence_north = [-6.0, 6.0]
 fence_east = [-8.0, 8.0]
 fence_margin = 2.0               # >= GPS error + latency + overshoot: docs/fence-margin.md
 request_timeout = 0.3
 brake_time = 1.5
 min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
-allow_reengage = false
+allow_reengage = true            # after a latch: pilot leaves OFFBOARD (Position), 3 s later the supervisor is back in STANDBY
+#                                  and OFFBOARD may be switched on again without landing. Never re-enters by itself
 require_battery = true          # unknown/stale battery data -> brake
 battery_timeout = 5.0
+require_sticks = true           # throttle = altitude up/down; roll/pitch/yaw beyond 30 % = pilot takes over (supervisor
+#                                 goes silent, PX4 -> Position after COM_OF_LOSS_T); no stick data for 0.5 s -> brake
 
 [gnss]                          # GnssGate.dfy: ACTIVE only with a good, fresh GPS fix
 required = true
@@ -43,7 +49,7 @@ max_age_s = 900
 require_rc = true
 require_gps = true
 min_satellites = 10
-min_battery_pct = 90
+min_battery_pct = 70            # takeoff gate (was 90, lowered 2026-12-09 at the user's request); PX4 warns at 40 %, Return at 30 %
 
 [tracker]
 down_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, points down (by-id: /dev/videoN can swap on reboot)
@@ -70,6 +76,14 @@ stream_port = 5600
 stream_codec = "h264"           # h264 | h265 (no HW encoder on the Orin Nano: h265 costs more CPU)
 stream_kbps = 1500
 stream_fps = 15
+# Flight video on the Jetson's SSD: the down camera while the supervisor is ACTIVE (autonomous
+# flight) and the camera delivers frames. logs/flight_outdoor/video/offboard-<start time>.ts,
+# H.264 in MPEG-TS, key frame every second, fsync every second: a file cut off by a power loss
+# plays up to its last second (pd_tracker/record.py). About 22 MB per minute at 3000 kbit/s.
+record = true
+record_kbps = 3000
+record_fps = 15
+record_overlay = false          # false: the clean picture (also usable to retrain the detector); true: with boxes and text
 
 [flow]                          # down-camera optical flow: OFF outdoors. The outdoor params have
 enabled = false                 # EKF2_OF_CTRL 1, so forwarding here would feed EKF2 directly.

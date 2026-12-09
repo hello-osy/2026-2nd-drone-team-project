@@ -6,6 +6,9 @@ Tracker states (shown on video):
   TRACKING         ball seen, requesting motion toward it (dead zone -> zero)
   SEARCH           ball lost < search_timeout -> requests zero velocity (hover)
   GIVE_UP          ball lost >= search_timeout -> stops sending; supervisor brakes, pilot lands
+  NO_CAMERA        no fresh camera frame -> stops sending AT ONCE (blind); supervisor brakes,
+                   goes silent, PX4 falls back to Position
+  NO_DETECTION     frames arrive but the detector does not keep up -> same as NO_CAMERA
   RUNAWAY          error grows while moving toward ball -> stops sending for good
 Requests while the supervisor is STANDBY are shadow requests: logged, drawn, never flown.
 
@@ -41,6 +44,7 @@ from pd_safety.runaway import RunawayDetector
 from pd_tracker.camera import open_source
 from pd_tracker.control import velocity
 from pd_tracker.flow import FlowEstimator
+from pd_tracker.record import Recorder
 from pd_tracker.stream import UdpStream
 
 BALL_NAMES = ('sports ball', 'ball', 'soccer ball')
@@ -52,6 +56,7 @@ class Shared:
         self.detection = None      # (stamp, (cx, cy), conf, (w, h))
         self.frame = {}            # name -> (capture stamp, annotated BGR image)
         self.stream = None         # UdpStream or None
+        self.recorder = None       # Recorder or None
         self.overlay = {}
         self.error = None
         self.inference_ms = 0.0
@@ -117,6 +122,25 @@ def flow_loop(shared, down, hfov, port, stop, work_width=320):
         shared.flow = {'error': f'flow: {exc}'}
 
 
+ARROW_PX = 150          # arrow length in pixels per m/s
+
+
+def flown_command(status):
+    """Supervisor status -> (forward, right, up, flown) in m/s in the body frame, or None.
+    The command is north/east/down; the picture's up is the vehicle's nose, so it is turned by
+    the heading. flown: True for the ACTIVE command, False for the STANDBY shadow command."""
+    if not status:
+        return None
+    flown = status.get('phase') == 'ACTIVE' and status.get('command') is not None
+    cmd = status.get('command') if flown else status.get('shadow')
+    yaw = (status.get('vehicle') or {}).get('yaw')
+    if not cmd or yaw is None:
+        return None
+    vn, ve = cmd['vn'], cmd['ve']
+    return (vn * math.cos(yaw) + ve * math.sin(yaw), -vn * math.sin(yaw) + ve * math.cos(yaw),
+            -cmd['vd'], flown)
+
+
 def draw(frame, title, shared, status, det=None, req=None):
     img = frame.copy()
     h, w = img.shape[:2]
@@ -128,10 +152,32 @@ def draw(frame, title, shared, status, det=None, req=None):
         dz = shared.overlay.get('dead_zone', 0.15)
         cv2.rectangle(img, (int(w * (.5 - dz)), int(h * (.5 - dz))),
                       (int(w * (.5 + dz)), int(h * (.5 + dz))), (200, 200, 200), 1)
-        fwd, right = req
-        tip = (int(w / 2 + right * 150), int(h / 2 - fwd * 150))
-        color = (0, 255, 0) if status and status['phase'] == 'ACTIVE' else (160, 160, 160)
-        cv2.arrowedLine(img, (w // 2, h // 2), tip, color, 2)
+        fwd, right = req                       # what the tracker asks for: thin grey
+        tip = (int(w / 2 + right * ARROW_PX), int(h / 2 - fwd * ARROW_PX))
+        cv2.arrowedLine(img, (w // 2, h // 2), tip, (160, 160, 160), 1)
+    move = flown_command(status)
+    if move is None and req is not None:
+        # No supervisor command (not armed, latched, braking...): show where the vehicle WOULD
+        # be asked to go, so the direction can be checked on the ground with the motors off.
+        # Orange = the tracker's request only, not limited by the supervisor, never flown.
+        move = (req[0], req[1], 0.0, None)
+    if move is not None:
+        # What the supervisor does with the request (after speed, accel and fence limits).
+        # Green = ACTIVE, really sent to PX4. Yellow = STANDBY shadow, computed but not flown.
+        fwd, right, up, flown = move
+        color = {True: (0, 255, 0), False: (0, 200, 255), None: (0, 128, 255)}[flown]
+        name = {True: 'FLY', False: 'shadow', None: 'request (not flown)'}[flown]
+        centre = (w // 2, h // 2)
+        tip = (int(w / 2 + right * ARROW_PX), int(h / 2 - fwd * ARROW_PX))
+        if tip == centre:
+            cv2.circle(img, centre, 9, color, 2)                  # hover
+        else:
+            cv2.arrowedLine(img, centre, tip, color, 4, tipLength=0.3)
+        label = f'{name} {math.hypot(fwd, right):.2f} m/s'
+        if abs(up) >= 0.05:
+            label += f'  {"UP" if up > 0 else "DOWN"} {abs(up):.2f}'
+        for thick, col in ((3, (0, 0, 0)), (1, color)):
+            cv2.putText(img, label, (10, h - 12), 0, .55, col, thick)
     phase = status['phase'] if status else 'NO SUPERVISOR'
     lines = [f'{title} | tracker {shared.overlay.get("state", "?")} | supervisor {phase}']
     if status:
@@ -216,7 +262,8 @@ def serve(server, shared, sources, stop):
                 self.reply('application/json', json.dumps(
                     {**shared.overlay, 'error': shared.error, 'inference_ms': shared.inference_ms,
                      'camera_error': camera_errors(sources), 'flow': shared.flow,
-                     'stream': shared.stream.describe() if shared.stream else None}).encode())
+                     'stream': shared.stream.describe() if shared.stream else None,
+                     'record': shared.recorder.describe() if shared.recorder else None}).encode())
             elif path == '/snapshot.jpg':
                 self.reply('image/jpeg', self.raw_jpeg())
             else:
@@ -268,6 +315,10 @@ def main():
         shared.stream = UdpStream(stream_host, int(cfg.get('stream_port', 5600)),
                                   cfg.get('stream_codec', 'h264'),
                                   int(cfg.get('stream_kbps', 1500)), int(cfg.get('stream_fps', 15)))
+    if cfg.get('record', False):
+        shared.recorder = Recorder(stage.logs_dir / 'video', int(cfg.get('record_kbps', 3000)),
+                                   int(cfg.get('record_fps', 15)))
+    record_overlay = bool(cfg.get('record_overlay', False))
     stop = threading.Event()
     detector = threading.Thread(target=detector_loop, args=(shared, down, cfg, stop), daemon=True)
     detector.start()
@@ -306,12 +357,29 @@ def main():
             status = status_reader.poll()
             with shared.lock:
                 det = shared.detection
-            fresh = det is not None and det[1] is not None and now - det[0] < max_age
+            cam = down.latest()
+            cam_ok = cam is not None and now - cam[0] < max_age          # camera delivers frames
+            seeing = cam_ok and det is not None and now - det[0] < max_age   # ... and they get analysed
+            fresh = seeing and det[1] is not None
             req = None
+            preview = None        # drawn only, never sent
             if frozen_reason or shared.error:
                 state = frozen_reason or 'DETECTOR_ERROR'
             elif status is None:
                 state = 'WAIT_SUPERVISOR'
+                if fresh:
+                    # No supervisor (bench, indoors): still show which way the ball would pull
+                    # the vehicle. The height is unknown, so it is taken as 0.5 m: the direction
+                    # is right, the length means nothing. Nothing is sent to anyone.
+                    preview = velocity(det[1], det[3][0], det[3][1], 0.5, hfov, gain, max_speed,
+                                       shared.overlay['dead_zone'])[:2]
+            elif not seeing:
+                # No picture (camera unplugged, stalled, detector stuck): we are blind, so no
+                # request at all, not even "stay". The supervisor then brakes (RequestStale) and
+                # goes silent, and PX4 falls back to Position (COM_OBL_RC_ACT). "No ball in a
+                # good picture" is different: that is SEARCH below.
+                state = 'NO_CAMERA' if not cam_ok else 'NO_DETECTION'
+                runaway.update(now, None, 0.0)
             else:
                 alt = max(0.5, status['vehicle']['alt'])
                 if fresh:
@@ -350,13 +418,28 @@ def main():
                 cam_errors = errors
                 print(f'[tracker] camera: {errors or "ok"}', flush=True)
                 bb.write('camera', errors=errors)
+            if shared.recorder:
+                # autonomous flight (supervisor ACTIVE) with a live picture -> on disk
+                recording = bool(status) and status['phase'] == 'ACTIVE' and cam_ok
+                frame = None
+                if recording:
+                    frame = (draw(cam[1], 'DOWN', shared, status, det if fresh else None, req)
+                             if record_overlay else cam[1])
+                shared.recorder.update(frame, recording)
+                rec = shared.recorder.describe()
+                if rec['file'] != shared.overlay.get('record_file') and rec['recording']:
+                    print(f'[tracker] recording {rec["file"]}', flush=True)
+                    bb.write('record', file=rec['file'])
+                shared.overlay.update(record_file=rec['file'], recording=rec['recording'],
+                                      record_error=rec['error'])
             if shared.stream:
                 src = sources[view]
                 item = src.latest()
                 if item and now - item[0] < 2:
                     shared.stream.put(draw(item[1], view.upper(), shared, status,
                                            det if view == 'down' and fresh else None,
-                                           req if view == 'down' else None))
+                                           (req if req is not None else preview)
+                                           if view == 'down' else None))
                 else:
                     shared.stream.put(no_video(src.error), real=False)
     except KeyboardInterrupt:
@@ -366,6 +449,8 @@ def main():
         server.shutdown()
         if shared.stream:
             shared.stream.close()
+        if shared.recorder:
+            shared.recorder.close()
         # join our threads and release the cameras before the interpreter exits (camera.py
         # CaptureSource.close explains the abort/hang otherwise)
         detector.join(3.0)

@@ -39,6 +39,8 @@ class Limits:
     reengage_delay: float = 3.0
     require_battery: bool = True   # unknown or stale battery data -> brake (never fly blind)
     battery_timeout: float = 5.0   # s, older battery report -> unknown
+    require_sticks: bool = False   # read the pilot's sticks in ACTIVE: throttle moves the held
+    #                                altitude, roll/pitch/yaw hand back, stale stick data -> brake
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,7 @@ def load_limits(data):
         nums = value if isinstance(value, tuple) else (value,)
         if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in nums):
             raise ValueError(f'[limits] {name} must be a finite number, got {value!r}')
-    for name in ('allow_reengage', 'require_battery'):
+    for name in ('allow_reengage', 'require_battery', 'require_sticks'):
         if name in values and not isinstance(values[name], bool):
             raise ValueError(f'[limits] {name} must be true or false')
     if values.get('rate_hz', 1) <= 0:

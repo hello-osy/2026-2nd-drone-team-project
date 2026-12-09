@@ -51,7 +51,7 @@ def to_limits(l):
         mm(l.request_timeout), mm(l.telemetry_timeout), mm(l.heartbeat_timeout), mm(l.brake_time),
         int(round(1000.0 / l.rate_hz)), int(round(l.min_battery_pct)),
         bool(l.allow_reengage), mm(l.reengage_delay),
-        bool(l.require_battery), mm(l.battery_timeout))
+        bool(l.require_battery), mm(l.battery_timeout), bool(l.require_sticks))
 
 
 def config_problems(l):
@@ -75,7 +75,16 @@ def to_vehicle(v):
     return SafetyCore.Vehicle_Vehicle(
         age_ms(v.heartbeat_age), pos_age, bool(v.home_known), bool(v.armed), bool(v.in_air),
         v.mode == 'OFFBOARD', n, e, a, vn, ve, yaw, bat, age_ms(v.battery_age),
-        v.battery_warn is True)
+        v.battery_warn is True, *sticks(v))
+
+
+def sticks(v):
+    """(stickZ, stickMove, stickAge) in 1/1000 of full deflection; unusable numbers -> stale."""
+    if not finite(v.stick_z, v.stick_move):
+        return 0, 0, UNKNOWN_AGE_MS
+    z = max(-1000, min(1000, int(round(v.stick_z * 1000))))
+    move = max(0, min(1000, int(round(abs(v.stick_move) * 1000))))
+    return z, move, age_ms(v.stick_age)
 
 
 # ---------------------------------------------------------------- GNSS gate

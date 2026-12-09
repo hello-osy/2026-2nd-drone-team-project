@@ -23,7 +23,8 @@ stateDiagram-v2
     Braking --> Latched: 제동 시간 끝
     Active --> Latched: 조종자 OFFBOARD OFF / heartbeat 상실
     Braking --> Latched: 조종자 OFFBOARD OFF / heartbeat 상실
-    Latched --> Latched: 아무것도 안 보냄 (재진입 금지)
+    Latched --> Latched: 아무것도 안 보냄
+    Latched --> Standby: 조종자 OFFBOARD OFF + 3초 경과 (allow_reengage, 실외만 켜짐)
     Standby --> Disarmed: 시동 OFF
     Active --> Disarmed: 시동 OFF
     Braking --> Disarmed: 시동 OFF
@@ -32,11 +33,14 @@ stateDiagram-v2
 
 | PX4 쪽 (L2) | 동작 |
 |---|---|
-| setpoint 끊김 1 s (`COM_OF_LOSS_T`) | Hold (`COM_OBL_RC_ACT 5`) |
+| setpoint 끊김 1 s (`COM_OF_LOSS_T`) | Position (`COM_OBL_RC_ACT 0`): 스틱이 바로 살아 있음 |
 | RC 상실 0.5 s | Return (`NAV_RCL_ACT 2`) |
 | 지오펜스 이탈 | Return (`GF_ACTION 3`) |
 | 배터리 위험 / 비상 | Return / Land (`COM_LOW_BAT_ACT 3`) |
-| 조종자 스틱·모드 스위치 | 언제든 OFFBOARD를 빼앗음 (`COM_RC_OVERRIDE 3`) |
+| 텔레메트리(QGC) 상실 10 s | Return (`NAV_DLL_ACT 2`) |
+| 조종자 모드 스위치 | 언제든 즉시 OFFBOARD를 빼앗음 |
+| 조종자 스틱 (OFFBOARD 중) | 스로틀: 유지 고도를 올리고 내림. 롤·피치·요 30 % 초과: 감독자가 즉시 침묵 → 약 1초 뒤 Position. PX4 1.16은 스로틀만 예외로 둘 수 없어 스틱 오버라이드는 껐음 (`COM_RC_OVERRIDE 0`) |
+| 조종자 스틱 (Return·Hold·Land 중) | 무시. Return을 선택하면 스틱을 건드려도 취소되지 않음. 빠져나오려면 모드 스위치를 다른 위치로 옮기거나 킬 스위치 |
 
 ### 실내 (GPS·광류 없음, 수동 비행 전용)
 
@@ -100,7 +104,7 @@ stateDiagram-v2
 
 - Jetson(MC)과 Pixhawk(FC)는 물리적으로 분리돼 있어요. Jetson이 느려지거나 죽어도 Pixhawk는 혼자 비행을 제어하고 failsafe를 실행해요.
 - 실기체에서 코드는 **시동·이륙·착륙·모드 변경을 하지 않아요.** 조종자가 RC 스위치로 OFFBOARD를 켰을 때만 개입해요.
-- 어느 계층이 고장 나도 할 일은 "명령을 멈추는 것" 하나예요. 감독자가 멈추면 setpoint가 끊기고, PX4가 1초 뒤 Hold로 전환해요.
+- 어느 계층이 고장 나도 할 일은 "명령을 멈추는 것" 하나예요. 감독자가 멈추면 setpoint가 끊기고, PX4가 1초 뒤 실외는 Position(스틱이 살아 있는 호버링), 그 외는 설정된 모드로 전환해요.
 
 ## Dafny로 증명한 안전 속성
 
@@ -130,12 +134,14 @@ stateDiagram-v2
 
 | 대상 | 증명한 내용 | 위치 |
 |---|---|---|
-| FSM 결과표 | 단계·입력의 **모든 조합 15가지**에 대해 출력과 다음 상태 전체를 정확히 명시. 빠진 경우 없음 | `OutLinkLost` … `OutReengage`, `OutcomeTableComplete` |
+| FSM 결과표 | 단계·입력의 **모든 조합 17가지**에 대해 출력과 다음 상태 전체를 정확히 명시. 빠진 경우 없음 | `OutLinkLost` … `OutReengage`, `OutcomeTableComplete` |
 | 송신 조건 | 명령을 보낼지 말지는 기체·상태만으로 결정 (요청 내용과 무관). 0이 아닌 명령은 ACTIVE에서만 | `CommandsExactly`, `MotionOnlyWhenActive` |
 | 제동 시간 | BRAKING은 `brake_time` 창 안에서만 유지, 창은 연장 불가. 시계가 뒤로 가도 끝남 | `EndsBraking`, `SafetyTrace.RunBrakingBounded` |
 | 지오펜스 | 한계 안의 속도는 **그대로** 통과, 줄일 땐 허용되는 **최대** 속도, 소프트 펜스 밖에선 바깥쪽 0·안쪽 자유, 제동거리가 실제로 펜스 안에서 끝남 | `FenceAxisExact`, `FenceAxisMaximal`, `FenceAxisBlocksOutward`, `FenceStopsInside` |
 | 명령 계산 | 한계 안의 요청은 그대로 전달, 방향이 뒤집히지 않음, 한 주기에 가속 한 스텝 이하, 요청 0이면 감속만, yaw는 잠근 값 | `ComputeCmdExact`, `ComputeCmdShape` |
 | 고도 유지(호버) | 목표는 대역 안으로 클램프, 수직 명령은 항상 목표 쪽, 목표에서 정확히 0 | `ComputeCmdAltitude` |
+| 고도 잠금·스로틀 | OFFBOARD로 넘긴 순간의 고도를 유지(설정 고도로 가지 않음). 스로틀 중앙(±20 %)이면 안 움직이고, 스틱 방향으로만 움직이며, 대역을 벗어나지 않음. 풀 스틱 = `max_z_speed` | `OutEngage`, `LockStepProps`, `PilotClimbProps` |
+| 조종자 스틱 인계 | ACTIVE에서 롤·피치·요가 30 %를 넘으면 그 주기에 LATCHED, 아무것도 안 보냄. 스틱 데이터가 끊기면 제동 | `OutPilotSteers`, `OutEngageSteering`, `HealthExact` (`StickStale`) |
 | 속도 제한 | 한계 안이면 그대로, 줄여도 한계의 15/16 이상 유지, 0으로 만들지 않음 | `LimitNorm`, `LimitNormTight`, `LimitNormKeepsMoving` |
 | Health / 설정 / GNSS | 문제가 없을 때만 정상, 보고한 이유가 실제 원인. 설정 문제 이름이 해당 규칙과 1:1. 좋은 fix는 반드시 통과하고 게이트가 결과를 바꾸지 않음 | `HealthExact`, `ProblemsExact`, `GoodIsOk`, `GoodFixIsStep` |
 | YOLO → 이동 방향 | [Guidance.dfy](safety_critical_dafny_supported/common/src/pd_core/Guidance.dfy): 공 없음·화면 밖·고도 없음·잘못된 설정 → 정지, 유지 구역 → 정지, 그 외엔 공 쪽으로(축별 부호), 속력 ≤ 최대, 한계 안에선 정확히 gain × 지면 오차, 0이 되지 않음. `pd_tracker/control.py`는 단위 변환만 함 | `GuideNoBall`, `GuideRejects`, `GuideDeadZone`, `GuideDirection`, `GuideExact`, `GuideMoves` |

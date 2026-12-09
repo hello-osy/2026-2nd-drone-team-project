@@ -12,7 +12,9 @@ module SafetyConfig {
     fenceNLo: int, fenceNHi: int, fenceELo: int, fenceEHi: int, fenceMargin: int,
     requestTimeout: int, telemetryTimeout: int, heartbeatTimeout: int, brakeTime: int,
     periodMs: int, minBatteryPct: int, allowReengage: bool, reengageDelay: int,
-    requireBattery: bool, batteryTimeout: int)
+    requireBattery: bool, batteryTimeout: int,
+    requireSticks: bool)     // the pilot's sticks are read: throttle moves the held altitude,
+                             // roll/pitch/yaw hand the vehicle back; stale stick data = fault
 
   datatype Problem =
     | SpeedNotPositive | AccelNotPositive | ZSpeedNotPositive | GainNotPositive

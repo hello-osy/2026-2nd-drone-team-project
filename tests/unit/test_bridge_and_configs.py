@@ -74,6 +74,44 @@ class Bridge(unittest.TestCase):
         assert core.phase_name(o.phase) == 'STANDBY' and o.cmd.is_Some, o
         return s
 
+    def test_stick_conversion(self):
+        """messages.Vehicle sticks -> core units; rubbish means "no stick data"."""
+        v = core.to_vehicle(Vehicle(stick_z=0.5, stick_move=0.31, stick_age=0.1))
+        self.assertEqual((v.stickZ, v.stickMove, v.stickAge), (500, 310, 100))
+        v = core.to_vehicle(Vehicle(stick_z=-3.0, stick_move=7.0, stick_age=0.0))
+        self.assertEqual((v.stickZ, v.stickMove), (-1000, 1000))
+        for bad in (dict(stick_z=math.nan), dict(stick_move=math.inf), dict()):
+            v = core.to_vehicle(Vehicle(**bad))
+            self.assertEqual((v.stickZ, v.stickMove, v.stickAge), (0, 0, core.UNKNOWN_AGE_MS))
+
+    def test_manual_control_decoding(self):
+        """PX4's MANUAL_CONTROL -> throttle -1..1 and the largest roll/pitch/yaw deflection.
+        A ground station's (another system) or another component's message is ignored."""
+        from pymavlink.dialects.v20 import common as m
+        from pd_safety.link import Link
+
+        class Msg:
+            def __init__(self, sysid, compid, x, y, z, r):
+                self.x, self.y, self.z, self.r = x, y, z, r
+                self._ids = (sysid, compid)
+
+            def get_type(self):
+                return 'MANUAL_CONTROL'
+
+            def get_srcSystem(self):
+                return self._ids[0]
+
+            def get_srcComponent(self):
+                return self._ids[1]
+        link = Link.__new__(Link)
+        link.target_system, link.seen, link.sticks = 1, {}, (0.0, 0.0)
+        link._handle(Msg(255, 190, 900, 0, 1000, 0), 1.0)          # QGC gamepad, forwarded
+        link._handle(Msg(1, 191, 900, 0, 1000, 0), 1.0)            # some other component
+        self.assertEqual((link.sticks, link.seen), ((0.0, 0.0), {}))
+        link._handle(Msg(1, m.MAV_COMP_ID_AUTOPILOT1, -100, 350, 750, 200), 2.0)
+        self.assertEqual(link.sticks, (0.5, 0.35))
+        self.assertEqual(link.seen, {'MANUAL_CONTROL': 2.0})
+
     def test_gnss_conversion_and_gate(self):
         g = core.to_gnss(Vehicle(gps_fix=3, satellites=12, gps_h_acc=0.8, gps_v_acc=1.5, gps_age=0.2))
         self.assertEqual((g.fixType, g.numSv, g.hAcc, g.vAcc, g.age), (3, 12, 800, 1500, 200))
@@ -160,7 +198,9 @@ class Configs(unittest.TestCase):
                     self.assertFalse(stage.allow_sim_pilot)
                     self.assertTrue(stage.preflight.get('required'))
                     self.assertTrue(stage.preflight.get('require_rc', True))
-                    self.assertFalse(stage.limits.allow_reengage)
+                    # outdoors the pilot may hand over again after a latch (user's choice,
+                    # 2026-12-09); the core only goes LATCHED -> STANDBY with OFFBOARD off
+                    self.assertEqual(stage.limits.allow_reengage, stage.name == 'flight_outdoor')
                     self.assertTrue(stage.limits.require_battery)
                     self.assertEqual(stage.gnss.required, stage.name == 'flight_outdoor')
 

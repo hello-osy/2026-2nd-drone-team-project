@@ -31,6 +31,7 @@ STREAMS = {
     m.MAVLINK_MSG_ID_BATTERY_STATUS: 2,
     m.MAVLINK_MSG_ID_GPS_RAW_INT: 2,
     m.MAVLINK_MSG_ID_RC_CHANNELS: 2,
+    m.MAVLINK_MSG_ID_MANUAL_CONTROL: 10,    # pilot sticks as PX4 uses them (altitude nudge, take-over)
 }
 VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMASK_Y_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_Z_IGNORE | m.POSITION_TARGET_TYPEMASK_AX_IGNORE
@@ -67,6 +68,7 @@ class Link:
         self.gps = (0, 0)
         self.gps_acc = (math.inf, math.inf)  # h_acc, v_acc in m (inf = unknown)
         self.rc_ok = None
+        self.sticks = (0.0, 0.0)            # throttle -1..1 (0 centre), max |roll, pitch, yaw| 0..1
         self.params = {}
         self.param_types = {}
         self.acks = {}
@@ -128,6 +130,14 @@ class Link:
             # h_acc / v_acc: MAVLink 2 extensions in mm, 0 = not provided -> unknown
             h, v = getattr(msg, 'h_acc', 0), getattr(msg, 'v_acc', 0)
             self.gps_acc = (h / 1000.0 if h > 0 else math.inf, v / 1000.0 if v > 0 else math.inf)
+        elif t == 'MANUAL_CONTROL':
+            # Only PX4's own report counts (its selected, calibrated stick source): a ground
+            # station's MANUAL_CONTROL forwarded to us has another system id and was dropped above;
+            # another component of this system is dropped here.
+            if msg.get_srcComponent() != m.MAV_COMP_ID_AUTOPILOT1:
+                return
+            # PX4: x pitch, y roll, r yaw in -1000..1000; z throttle 0..1000 (500 = centre)
+            self.sticks = ((msg.z - 500) / 500.0, max(abs(msg.x), abs(msg.y), abs(msg.r)) / 1000.0)
         elif t == 'STATUSTEXT':
             self.texts.append(f'[sev{msg.severity}] {msg.text}')
         elif t == 'PARAM_VALUE':
@@ -166,7 +176,9 @@ class Link:
             battery_age=now - self.battery_t if self.battery_t is not None else math.inf,
             battery_warn=self.battery_warn, gps_fix=self.gps[0], satellites=self.gps[1],
             gps_h_acc=self.gps_acc[0], gps_v_acc=self.gps_acc[1],
-            gps_age=now - self.seen.get('GPS_RAW_INT', -math.inf), rc_ok=self.rc_ok)
+            gps_age=now - self.seen.get('GPS_RAW_INT', -math.inf), rc_ok=self.rc_ok,
+            stick_z=self.sticks[0], stick_move=self.sticks[1],
+            stick_age=now - self.seen.get('MANUAL_CONTROL', -math.inf))
 
     def drain_texts(self):
         out = list(self.texts)

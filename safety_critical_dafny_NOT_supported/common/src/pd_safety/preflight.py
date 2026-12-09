@@ -194,6 +194,14 @@ def main():
                     None: 'not reported (QGC joystick on and sending?)' if joystick
                     else 'not reported'}[v.rc_ok])
 
+    if stage.limits.require_sticks:
+        # The core reads the sticks in ACTIVE (altitude nudge, take-over) and refuses to be
+        # ready without them: check here that PX4 really sends them to us.
+        fresh = v.stick_age <= stage.limits.telemetry_timeout
+        report.add(fresh, 'pilot sticks (MANUAL_CONTROL)',
+                   f'throttle {v.stick_z:+.2f}, roll/pitch/yaw {v.stick_move:.2f}' if fresh
+                   else 'no stick report from PX4 (transmitter on? RC calibrated?)')
+
     if report.go:
         ok_file.write_text(json.dumps({'time': time.time(), 'config': str(stage.path),
                                        'rows': [r[1] for r in report.rows]}))

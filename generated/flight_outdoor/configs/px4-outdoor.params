@@ -34,7 +34,18 @@ UXRCE_DDS_CFG      0
 # would hand the sticks to the gamepad instead of returning. QGC still changes modes, commands
 # Return/Land and does the emergency stop. Needs RC calibration; the indoor set writes 1 (joystick).
 COM_RC_IN_MODE     0       # RC transmitter only
-COM_RC_OVERRIDE    3
+# Mode switch, middle position: Position (the indoor set writes 1 = Altitude to the same slot).
+COM_FLTMODE4       2       # Position
+# Stick override is OFF in every automatic mode (0):
+#  - Return / Hold / Land: once Return is selected, touching the sticks does NOT cancel it (user's
+#    choice 2026-12-09). The only ways out are the mode switch (move it to another position) and
+#    the kill switch. PX4 1.16 has no parameter that locks the mode switch itself.
+#  - OFFBOARD: PX4 counts the throttle stick as an override too and cannot except it, and the
+#    throttle now moves the held altitude. Taking over in OFFBOARD:
+#      mode switch to Position: immediate (always works)
+#      roll / pitch / yaw stick beyond 30 %: the supervisor goes silent at once, PX4 switches to
+#      Position after COM_OF_LOSS_T (about 1 s)
+COM_RC_OVERRIDE    0
 COM_RC_LOSS_T      0.5
 NAV_RCL_ACT        2       # RC loss: Return to the sideline home
 COM_RCL_EXCEPT     0
@@ -43,10 +54,19 @@ CBRK_BUZZER        0       # buzzer on outdoors (the indoor set silences it)
 #  - RC kill switch (RC_MAP_KILL_SW: pick the channel in QGC > Flight Modes; preflight needs > 0)
 #  - QGC "Emergency Stop" (forced disarm over telemetry; needs no parameter)
 RC_MAP_KILL_SW     >0
+# Kill switch latches (user's choice 2026-12-09): PX4's default (5 s) restarts the motors if the
+# switch is flipped back within 5 s. With 0.1 s the vehicle DISARMS as soon as the switch is
+# on, so the motors stay off until it is armed again. The price: a kill flipped by mistake in
+# the air cannot be taken back. 0.1 rather than 0, so that it cannot be read as "never".
+COM_KILL_DISARM    0.1
+# Arm / disarm with the sticks (no arm switch is mapped): left stick bottom-right for 1 s arms,
+# bottom-left disarms. The right stick must be centred or PX4 ignores the gesture silently.
+# The FC had this at 0 (2026-12-09): nothing could arm it from the transmitter.
+MAN_ARM_GESTURE    1
 
 # --- L2: offboard loss, fence, speed ---
 COM_OF_LOSS_T      1.0
-COM_OBL_RC_ACT     5       # Hold (pilot takes over)
+COM_OBL_RC_ACT     0       # setpoints stop (supervisor braked, latched, crashed, altitude below 2 m ...): Position mode, sticks live
 NAV_DLL_ACT        2       # telemetry (QGC) loss: Return, same as RC loss. The pilot can still take over with the RC mode switch
 COM_DL_LOSS_T      10      # s without a QGC heartbeat (PX4 default; min 5): short 433 MHz dropouts do not trigger
 GF_ACTION          3       # Return

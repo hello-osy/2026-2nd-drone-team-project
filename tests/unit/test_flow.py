@@ -334,5 +334,109 @@ class Announce(unittest.TestCase):
         self.assertEqual(sent[0], (5, b'Supervisor READY: OFFBOARD allowed'))
         self.assertEqual((sent[1][0], len(sent[1][1])), (4, 50))
 
+
+
+
+class Overlay(unittest.TestCase):
+    """The arrow on the video is the supervisor's command, turned into the picture's frame."""
+
+    def test_command_arrow_direction(self):
+        from pd_tracker.app import draw, flown_command, Shared
+        st = lambda phase, cmd, shadow, yaw: {'phase': phase, 'reason': '', 'command': cmd,
+                                              'shadow': shadow,
+                                              'vehicle': {'yaw': yaw, 'mode': 'OFFBOARD',
+                                                          'alt': 4.0, 'battery_pct': 80}}
+        north = {'vn': 1.0, 've': 0.0, 'vd': -0.2, 'yaw': 0.0}
+        f, r, up, flown = flown_command(st('ACTIVE', north, None, 0.0))
+        self.assertEqual((round(f, 6), round(r, 6), up, flown), (1.0, 0.0, 0.2, True))
+        f, r, _, _ = flown_command(st('ACTIVE', north, None, math.pi / 2))    # nose east
+        self.assertEqual((round(f, 6), round(r, 6)), (0.0, -1.0))             # north is to the left
+        self.assertEqual(flown_command(st('STANDBY', None, north, 0.0))[3], False)
+        self.assertIsNone(flown_command(st('LATCHED', None, None, 0.0)))
+        self.assertIsNone(flown_command(None))
+        frame = np.zeros((640, 480, 3), np.uint8)
+        img = draw(frame, 'DOWN', Shared(), st('ACTIVE', north, None, 0.0))
+        green = (img[:, :, 1] == 255) & (img[:, :, 0] == 0) & (img[:, :, 2] == 0)
+        ys, xs = np.nonzero(green[:600])                  # the arrow, without the label at the bottom
+        self.assertLess(ys.min(), 180)                    # points up the picture = forward
+        self.assertLess(abs(xs.mean() - 240), 12)
+        # not armed: no supervisor command, the tracker's request is drawn instead (orange)
+        img = draw(frame, 'DOWN', Shared(), st('DISARMED', None, None, 0.0), req=(0.0, 1.0))
+        orange = (img[:, :, 0] == 0) & (img[:, :, 1] == 128) & (img[:, :, 2] == 255)
+        ys, xs = np.nonzero(orange[:600])
+        self.assertGreater(xs.max(), 240 + 120)           # points right
+        self.assertLess(abs(ys.mean() - 320), 12)
+
+
+class Recording(unittest.TestCase):
+    """pd_tracker.record: flight video that survives a power cut."""
+
+    def test_pipeline(self):
+        from pd_tracker.record import pipeline
+        args = pipeline(480, 640, 3000, 15)
+        text = ' '.join(args)
+        self.assertIn('width=480 height=640 framerate=15/1', text)
+        self.assertIn('mpegtsmux', args)                 # no trailer: a cut-off file still plays
+        self.assertIn('key-int-max=15', args)            # a key frame every second
+        self.assertEqual(args[-3:], ['fdsink', 'fd=1', 'sync=false'])
+        self.assertNotIn('filesink', text)               # the tracker writes (and fsyncs) the file
+
+    def test_writes_while_active_and_file_is_on_disk_before_close(self):
+        """With `cat` as the encoder the file must hold exactly the frames, be readable while
+        recording is still running (nothing waits for a close), and start anew per episode."""
+        import tempfile
+        import numpy as np
+        from pd_tracker.record import Recorder
+
+        def wait(cond, timeout=5.0):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                if cond():
+                    return True
+                time.sleep(0.02)
+            return False
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = Recorder(Path(tmp) / 'video', fps=50, command=lambda w, h, kbps, fps: ['cat'])
+            rec.SYNC_S = 0.05
+            frame = np.full((4, 6, 3), 7, np.uint8)
+            try:
+                rec.update(frame, False)                              # not autonomous: no file
+                time.sleep(0.2)
+                self.assertEqual(rec.describe()['recording'], False)
+                self.assertFalse((Path(tmp) / 'video').exists())
+                rec.update(frame, True)
+                self.assertTrue(wait(lambda: rec.bytes >= 5 * frame.size))
+                first = Path(rec.describe()['file'])
+                self.assertRegex(first.name, r'^offboard-\d{8}-\d{6}\.ts$')
+                data = first.read_bytes()                             # still recording
+                self.assertGreaterEqual(len(data), 5 * frame.size)
+                self.assertEqual(set(data), {7})
+                rec.update(None, True)                                # camera lost: episode ends
+                self.assertTrue(wait(lambda: not rec.describe()['recording']))
+                size = first.stat().st_size
+                self.assertEqual(size % frame.size, 0)                # whole frames, file closed
+                rec.update(frame, True)                               # next episode: another file
+                self.assertTrue(wait(lambda: rec.describe()['recording']
+                                     and rec.describe()['file'] != str(first)))
+                self.assertEqual(first.stat().st_size, size)
+                self.assertIsNone(rec.describe()['error'])
+            finally:
+                rec.close()
+            self.assertEqual(len(list((Path(tmp) / 'video').glob('*.ts'))), 2)
+
+    def test_missing_encoder_is_reported_not_raised(self):
+        import tempfile
+        import numpy as np
+        from pd_tracker.record import Recorder
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = Recorder(tmp, command=lambda *a: ['no-such-encoder-xyz'])
+            try:
+                rec.update(np.zeros((2, 2, 3), np.uint8), True)
+                time.sleep(0.4)
+                self.assertIn('not found', rec.describe()['error'])
+                self.assertFalse(rec.describe()['recording'])
+            finally:
+                rec.close()
+
 if __name__ == '__main__':
     unittest.main()

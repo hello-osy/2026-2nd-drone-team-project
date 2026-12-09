@@ -19,7 +19,7 @@ module SafetyExamples {
   // The indoor stage (flight_indoor/configs/stage.toml) in core units.
   ghost function Indoor(): Limits {
     Limits(300, 500, 300, 600, 1500, 1000, 2000, 400, -2500, 2500, -2500, 2500, 700,
-           300, 500, 1500, 1500, 50, 50, false, 3000, true, 5000)
+           300, 500, 1500, 1500, 50, 50, false, 3000, true, 5000, false)
   }
 
   lemma IndoorIsValid()
@@ -40,7 +40,7 @@ module SafetyExamples {
 
   // Hovering at home, 1.5 m, heading 1571 mrad, battery 80 %.
   ghost function Hover(offboard: bool): Vehicle {
-    Vehicle(100, 20, true, true, true, offboard, 0, 0, 1500, 0, 0, 1571, 80, 100, false)
+    Vehicle(100, 20, true, true, true, offboard, 0, 0, 1500, 0, 0, 1571, 80, 100, false, 0, 0, 100)
   }
 
   // ------------------------------------------------------------ the FSM, one whole flight
@@ -58,17 +58,21 @@ module SafetyExamples {
     var stay := Request(1040, 0, 0, None);
     var (s2, o2) := Step(s1, 1050, auto, Some(stay), L);
     OutEngage(s1, 1050, auto, Some(stay), L);
-    var e := Engaged(s1, 1050, auto);
+    var e := Engaged(s1, 1050, auto, L);
     ComputeCmdExact(e, 1050, auto, stay, L, 1571);
     ComputeCmdShape(e, 1050, auto, stay, L, 1571);
     ComputeCmdAltitude(e, 1050, auto, stay, L, 1571);
     assert o2 == Out(Active, Some(Command(0, 0, 0, 1571)), Forwarding, None);
     assert s2.yawLock == 1571 && s2.lastVn == 0 && s2.lastVe == 0 && s2.lastT == 1050 && s2.hasLast;
+    assert s2.altLock == 1500;
 
     // 3. Ball to the north-west: a small request inside every limit goes out UNCHANGED.
     var go := Request(1090, 20, -10, None);
     var (s3, o3) := Step(s2, 1100, auto, Some(go), L);
     OutForward(s2, 1100, auto, Some(go), L);
+    LockStepProps(s2, 1100, auto, L);
+    var s2k := s2.(altLock := LockStep(s2, 1100, auto, L));
+    assert s2k == s2;
     assert AccelStep(s2, 1100, L) == 25;
     ComputeCmdExact(s2, 1100, auto, go, L, 1571);
     ComputeCmdShape(s2, 1100, auto, go, L, 1571);
@@ -102,6 +106,59 @@ module SafetyExamples {
     var (s8, o8) := Step(s7, 20000, auto.(armed := false, inAir := false), None, L);
     OutDisarmed(s7, 20000, auto.(armed := false, inAir := false), None, L);
     assert o8 == Out(Disarmed, None, DisarmedNow, None) && !s8.hasLast;
+  }
+
+  // ------------------------------------------------------------ altitude: lock and throttle
+  // Sticks in use (outdoor). Hand-over at 1.8 m: the vehicle stays at 1.8 m, it does not go to
+  // a configured altitude. Throttle up moves the held altitude; roll/pitch/yaw hand back.
+  lemma AltitudeScenario()
+  {
+    var L := Indoor().(requireSticks := true);
+    var pilot := Hover(false).(alt := 1800);
+    var auto := Hover(true).(alt := 1800);
+    var stay := Request(1040, 0, 0, None);
+
+    var (s1, o1) := Step(Init(), 1000, pilot, None, L);
+    OutStandbyReady(Init(), 1000, pilot, None, L);
+
+    // hand-over: altitude locked at 1.8 m, vertical command exactly zero
+    var (s2, o2) := Step(s1, 1050, auto, Some(stay), L);
+    OutEngage(s1, 1050, auto, Some(stay), L);
+    var e := Engaged(s1, 1050, auto, L);
+    assert e.altLock == 1800;
+    ComputeCmdAltitude(e, 1050, auto, stay, L, 1571);
+    assert o2.cmd.Some? && o2.cmd.value.vd == 0 && s2.altLock == 1800;
+
+    // throttle centred (within the dead zone): the lock does not move
+    var idle := auto.(stickZ := 150);
+    LockStepProps(s2, 1100, idle, L);
+    assert PilotClimb(idle, L) == 0 && LockStep(s2, 1100, idle, L) == 1800;
+
+    // full throttle up for one 50 ms cycle: 300 mm/s * 50 ms = 15 mm higher, and a climb command
+    var up := auto.(stickZ := 1000);
+    PilotClimbProps(up, L);
+    assert PilotClimb(up, L) == 300;
+    assert LockStep(s2, 1100, up, L) == 1815;
+    var (s3, o3) := Step(s2, 1100, up, Some(Request(1090, 0, 0, None)), L);
+    OutForward(s2, 1100, up, Some(Request(1090, 0, 0, None)), L);
+    ComputeCmdAltitude(s2.(altLock := 1815), 1100, up, Request(1090, 0, 0, None), L, 1571);
+    assert s3.altLock == 1815 && o3.cmd.value.vd < 0;          // NED: negative = up
+
+    // the lock never leaves the band, however long the stick is held
+    var top := s3.(altLock := 2000, lastT := 1100);
+    assert LockStep(top, 1150, up, L) == 2000;
+
+    // roll stick moved 40 %: latched and silent in the same cycle
+    var steer := auto.(stickMove := 400);
+    OutPilotSteers(s3, 1150, steer, Some(Request(1140, 100, 0, None)), L);
+    assert Step(s3, 1150, steer, Some(Request(1140, 100, 0, None)), L).1 == Out(Latched, None, PilotSticks, None);
+
+    // stick reports stop arriving: a fault like any other (brake)
+    var deaf := auto.(stickAge := 2000);
+    HealthExact(deaf, L);
+    assert Health(deaf, L) == Some(StickStale);
+    OutBrake(s3, 1150, deaf, Some(Request(1140, 0, 0, None)), L);
+    assert Step(s3, 1150, deaf, Some(Request(1140, 0, 0, None)), L).1.phase == Braking;
   }
 
   // ------------------------------------------------------------ what is refused
