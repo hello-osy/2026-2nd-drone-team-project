@@ -21,22 +21,34 @@ EKF2_RNG_CTRL      1
 # --- Jetson link on TELEM2 ---
 MAV_1_CONFIG       102
 MAV_1_MODE         2
+MAV_1_FORWARD      1       # pass the supervisor's STATUSTEXT ("Supervisor READY / LATCHED: ...") on to the telemetry radio, so QGC shows the hand-over state without a video link. Only broadcast messages are passed on (setpoints are addressed to PX4 and stay); outdoors [flow] is off, so nothing else rides along
 SER_TEL2_BAUD      921600
 MAV_0_FLOW_CTRL    0       # TELEM1 433 MHz SiK radio, CTS wire (pin 4) removed: on the HM-TRP radio CTS is the bootloader strap, and the FC held it low, so a radio that re-powered alone (replug, brownout) stayed in its bootloader until the FC rebooted. No CTS -> no flow control
 MAV_0_RATE         0       # TELEM1 radio: 0 = auto (~half of 57600 baud). The default 1200 B/s left too little room for QGC's parameter/metadata download ("Operation timeout, aborting transfer")
 UXRCE_DDS_CFG      0
 
 # --- L1: pilot always wins ---
+# The RC transmitter is the ONLY stick source outdoors: QGC gamepad sticks (MANUAL_CONTROL over the
+# telemetry radio) are ignored, so they can never take the sticks away from the RC pilot. PX4 1.16
+# has no "RC first, joystick second" value: 2 = whichever source came first, and with 2 a lost RC
+# would hand the sticks to the gamepad instead of returning. QGC still changes modes, commands
+# Return/Land and does the emergency stop. Needs RC calibration; the indoor set writes 1 (joystick).
+COM_RC_IN_MODE     0       # RC transmitter only
 COM_RC_OVERRIDE    3
 COM_RC_LOSS_T      0.5
 NAV_RCL_ACT        2       # RC loss: Return to the sideline home
 COM_RCL_EXCEPT     0
+CBRK_BUZZER        0       # buzzer on outdoors (the indoor set silences it)
+# Emergency stop: two independent sources, either one stops the motors at once (the vehicle falls):
+#  - RC kill switch (RC_MAP_KILL_SW: pick the channel in QGC > Flight Modes; preflight needs > 0)
+#  - QGC "Emergency Stop" (forced disarm over telemetry; needs no parameter)
 RC_MAP_KILL_SW     >0
 
 # --- L2: offboard loss, fence, speed ---
 COM_OF_LOSS_T      1.0
 COM_OBL_RC_ACT     5       # Hold (pilot takes over)
-NAV_DLL_ACT        0       # telemetry radio loss alone does not trigger (RC is primary)
+NAV_DLL_ACT        2       # telemetry (QGC) loss: Return, same as RC loss. The pilot can still take over with the RC mode switch
+COM_DL_LOSS_T      10      # s without a QGC heartbeat (PX4 default; min 5): short 433 MHz dropouts do not trigger
 GF_ACTION          3       # Return
 GF_MAX_HOR_DIST    25
 GF_MAX_VER_DIST    12

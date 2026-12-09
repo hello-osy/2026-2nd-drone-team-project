@@ -79,7 +79,7 @@ class Stage:
         return d
 
 
-UDP_DEFAULTS = {'request_port': 14660, 'status_ports': [14661, 14662]}
+UDP_DEFAULTS = {'request_port': 14660, 'status_ports': [14661, 14662], 'flow_port': 14663}
 LINK_DEFAULTS = {'connection': 'udpin:0.0.0.0:14540', 'baud': 921600,
                  'source_system': 1, 'source_component': 191}
 

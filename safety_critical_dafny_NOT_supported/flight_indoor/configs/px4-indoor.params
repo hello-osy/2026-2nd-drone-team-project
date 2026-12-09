@@ -1,4 +1,4 @@
-# Pixhawk 6C mini, indoor (no GPS, no optical flow): MANUAL-ONLY stage. The pilot flies
+# Pixhawk 6C mini, indoor (no GPS; down-camera optical flow, docs/flow.md): MANUAL-ONLY stage. The pilot flies
 # Altitude/Stabilized with the RC; the Jetson runs in shadow mode (no OFFBOARD: without a
 # horizontal position estimate PX4 rejects it and the supervisor never consents).
 # Apply with params.sh --write --reboot, verify with preflight.sh.
@@ -11,12 +11,21 @@ BAT1_N_CELLS       3       # 3S 5000 mAh
 BAT1_V_DIV         18.50   # calibrated 2026-12-05: bench supply 12.01 V vs 11.750 V read at the factory 18.1
 BAT1_A_PER_V       36.36752 # factory value of the power module. Recalibrate after the first flight: x (mAh charged back / mAh PX4 used)
 
-# --- Indoor estimation: baro height only (no GPS, no flow sensor) ---
-# Altitude mode holds height; horizontal drift is the pilot's to correct.
-# Adding a flow + rangefinder module later: EKF2_OF_CTRL 1, EKF2_RNG_CTRL 1, EKF2_HGT_REF 2,
-# GF_ACTION 5, and set manual_only = false in stage.toml.
+# --- Indoor estimation: baro height + down-camera flow as external-vision velocity (no GPS) ---
+# The tracker measures flow from the U20CAM; the supervisor turns it into a body-frame velocity
+# (gyro-compensated, x camera height from the baro) and sends ODOMETRY (docs/flow.md).
+# PX4 1.16 does not start OPTICAL_FLOW_RAD fusion without a rangefinder or GPS (terrain gate),
+# so flow fusion stays off and EV velocity carries it. Both processes must run, or Position
+# mode is unavailable (Altitude still works). A rangefinder later: EKF2_RNG_CTRL 1, then
+# EKF2_OF_CTRL 1 can replace the EV path.
 EKF2_GPS_CTRL      0
-EKF2_OF_CTRL       0
+EKF2_EV_CTRL       4       # external vision: horizontal+vertical velocity only (bit 2). No position, no yaw
+EKF2_EV_DELAY      130     # ms camera->PX4: 105 ms flow-vs-gyro lag at the tracker output (tilt test 2026-12-09) + ~25 ms relay
+EKF2_OF_CTRL       0       # OPTICAL_FLOW_RAD only logged (never starts here, and must not double-count the EV velocity)
+EKF2_OF_QMIN       50      # in air: samples below this quality (0..255, flow.py) are ignored
+EKF2_OF_QMIN_GND   0       # on the ground (default)
+EKF2_OF_DELAY      130     # ms camera->PX4 latency. 2026-12-09 tilt test: flow lags gyro 105 ms at the tracker output, + ~25 ms mean supervisor relay (20 Hz loop)
+SENS_FLOW_ROT      0       # the tracker already rotates the frame: image top = nose
 EKF2_RNG_CTRL      0
 EKF2_HGT_REF       0       # baro
 COM_ARM_WO_GPS     1
@@ -30,11 +39,17 @@ MAV_0_RATE         0       # TELEM1 radio: 0 = auto (~half of 57600 baud). The d
 UXRCE_DDS_CFG      0
 
 # --- L1: pilot always wins ---
+# No RC transmitter yet: the pilot flies a gamepad through QGC (MANUAL_CONTROL over the 433 MHz
+# telemetry radio). PX4 treats it like RC: no input for COM_RC_LOSS_T -> NAV_RCL_ACT (Land; indoors,
+# without a position, that is a plain descent). The kill is a QGC "Emergency Stop" button and shares
+# that radio: if the radio drops, only the automatic descent is left. Net or tether, always.
+# Back to RC: COM_RC_IN_MODE 0, RC_MAP_KILL_SW >0, and pilot_input = "rc" in stage.toml.
+COM_RC_IN_MODE     1       # joystick only (stage.toml pilot_input = "joystick")
 COM_RC_OVERRIDE    3
 COM_RC_LOSS_T      0.5
-NAV_RCL_ACT        3       # RC loss indoors: Land
+NAV_RCL_ACT        3       # manual control (gamepad) loss indoors: Land
 COM_RCL_EXCEPT     0
-RC_MAP_KILL_SW     >0
+CBRK_BUZZER        782097  # buzzer off indoors (user's choice): warnings still show and speak in QGC. Outdoor set turns it back on
 
 # --- L2: offboard loss, fence, speed ---
 COM_OF_LOSS_T      1.0

@@ -31,6 +31,60 @@ class default__:
         return ((((((((((((((((default__.Check(((L).maxXySpeed) > (0), Problem_SpeedNotPositive())) + (default__.Check(((L).maxXyAccel) > (0), Problem_AccelNotPositive()))) + (default__.Check(((L).maxZSpeed) > (0), Problem_ZSpeedNotPositive()))) + (default__.Check(((L).altKpMilli) > (0), Problem_GainNotPositive()))) + (default__.Check((((L).altMin) < ((L).altTarget)) and (((L).altTarget) < ((L).altMax)), Problem_AltitudeOrder()))) + (default__.Check((((L).altMargin) >= (0)) and (((L).fenceMargin) >= (0)), Problem_MarginNegative()))) + (default__.Check((((L).altMin) - ((L).altMargin)) > (default__.MIN__FLOOR__MM), Problem_AltitudeFloorTooLow()))) + (default__.Check((((L).fenceNLo) < (0)) and ((0) < ((L).fenceNHi)), Problem_FenceNorthNoHome()))) + (default__.Check((((L).fenceELo) < (0)) and ((0) < ((L).fenceEHi)), Problem_FenceEastNoHome()))) + (default__.Check((MathUtil.default__.Min((0) - ((L).fenceNLo), (L).fenceNHi)) > ((L).fenceMargin), Problem_FenceNorthTooNarrow()))) + (default__.Check((MathUtil.default__.Min((0) - ((L).fenceELo), (L).fenceEHi)) > ((L).fenceMargin), Problem_FenceEastTooNarrow()))) + (default__.Check(((((((L).requestTimeout) > (0)) and (((L).telemetryTimeout) > (0))) and (((L).heartbeatTimeout) > (0))) and (((L).brakeTime) > (0))) and (((L).periodMs) > (0)), Problem_TimeoutNotPositive()))) + (default__.Check(((L).requestTimeout) < ((L).brakeTime), Problem_RequestTimeoutNotBelowBrake()))) + (default__.Check(((2) * ((L).periodMs)) <= ((L).requestTimeout), Problem_PeriodTooLong()))) + (default__.Check(((0) <= ((L).minBatteryPct)) and (((L).minBatteryPct) <= (100)), Problem_BatteryOutOfRange()))) + (default__.Check(((L).reengageDelay) >= (0), Problem_ReengageDelayNegative()))) + (default__.Check(((L).batteryTimeout) > (0), Problem_BatteryTimeoutNotPositive()))
 
     @staticmethod
+    def Broken(L, p):
+        source0_ = p
+        if True:
+            if source0_.is_SpeedNotPositive:
+                return ((L).maxXySpeed) <= (0)
+        if True:
+            if source0_.is_AccelNotPositive:
+                return ((L).maxXyAccel) <= (0)
+        if True:
+            if source0_.is_ZSpeedNotPositive:
+                return ((L).maxZSpeed) <= (0)
+        if True:
+            if source0_.is_GainNotPositive:
+                return ((L).altKpMilli) <= (0)
+        if True:
+            if source0_.is_AltitudeOrder:
+                return not((((L).altMin) < ((L).altTarget)) and (((L).altTarget) < ((L).altMax)))
+        if True:
+            if source0_.is_MarginNegative:
+                return (((L).altMargin) < (0)) or (((L).fenceMargin) < (0))
+        if True:
+            if source0_.is_AltitudeFloorTooLow:
+                return (((L).altMin) - ((L).altMargin)) <= (default__.MIN__FLOOR__MM)
+        if True:
+            if source0_.is_FenceNorthNoHome:
+                return not((((L).fenceNLo) < (0)) and ((0) < ((L).fenceNHi)))
+        if True:
+            if source0_.is_FenceEastNoHome:
+                return not((((L).fenceELo) < (0)) and ((0) < ((L).fenceEHi)))
+        if True:
+            if source0_.is_FenceNorthTooNarrow:
+                return (MathUtil.default__.Min((0) - ((L).fenceNLo), (L).fenceNHi)) <= ((L).fenceMargin)
+        if True:
+            if source0_.is_FenceEastTooNarrow:
+                return (MathUtil.default__.Min((0) - ((L).fenceELo), (L).fenceEHi)) <= ((L).fenceMargin)
+        if True:
+            if source0_.is_TimeoutNotPositive:
+                return ((((((L).requestTimeout) <= (0)) or (((L).telemetryTimeout) <= (0))) or (((L).heartbeatTimeout) <= (0))) or (((L).brakeTime) <= (0))) or (((L).periodMs) <= (0))
+        if True:
+            if source0_.is_RequestTimeoutNotBelowBrake:
+                return ((L).requestTimeout) >= ((L).brakeTime)
+        if True:
+            if source0_.is_PeriodTooLong:
+                return ((2) * ((L).periodMs)) > ((L).requestTimeout)
+        if True:
+            if source0_.is_BatteryOutOfRange:
+                return not(((0) <= ((L).minBatteryPct)) and (((L).minBatteryPct) <= (100)))
+        if True:
+            if source0_.is_ReengageDelayNegative:
+                return ((L).reengageDelay) < (0)
+        if True:
+            return ((L).batteryTimeout) <= (0)
+
+    @staticmethod
     def NestedInPx4(L, gfHor, gfVer, px4MaxXy):
         d_0_cn_ = MathUtil.default__.Max((0) - ((L).fenceNLo), (L).fenceNHi)
         d_1_ce_ = MathUtil.default__.Max((0) - ((L).fenceELo), (L).fenceEHi)

@@ -1,4 +1,4 @@
-"""Tracker (L4): down camera -> YOLO -> body velocity request -> supervisor. Live MJPEG.
+"""Tracker (L4): down camera -> YOLO -> body velocity request -> supervisor. Live video to QGC.
 
 Tracker states (shown on video):
   WAIT_SUPERVISOR  no supervisor status -> sends nothing
@@ -9,17 +9,21 @@ Tracker states (shown on video):
 Requests while the supervisor is STANDBY are shadow requests: logged, drawn, never flown.
 
 One camera, one owner: a V4L2 camera streams to a single process, so the tracker is the only
-program that opens it. Everything else reads the tracker's web server instead of the device:
-  /                 live page (annotated video + /health)
-  /down.mjpg        annotated down camera (box, arrow, states)   /front.mjpg only if configured
-  /raw.mjpg         down camera without overlay (recording, dataset capture, focus checks)
-  /snapshot.jpg     one raw frame
-  /health           JSON: tracker state, inference_ms, camera errors
+program that opens it. Everything else gets its frames from the tracker:
+  video             annotated down camera (box, arrow, states) as H.264 / H.265 over RTP/UDP to
+                    QGC (stream_host:stream_port, default 5600; see stream.py)
+  /                 web page: /health and a refreshing snapshot
+  /snapshot.jpg     one raw frame (focus checks, dataset capture)
+  /health           JSON: tracker state, inference_ms, camera errors, stream status, flow
+  flow              [flow] enabled: optical flow of the down camera (flow.py) as JSON to the
+                    supervisor (127.0.0.1:flow_port), which relays it to PX4 as OPTICAL_FLOW_RAD
+                    when [flow] forward = true
 """
 import argparse
 import json
 import math
 import signal
+import socket
 import sys
 import threading
 import time
@@ -35,6 +39,8 @@ from pd_safety.config import load_stage
 from pd_safety.runaway import RunawayDetector
 from pd_tracker.camera import open_source
 from pd_tracker.control import velocity
+from pd_tracker.flow import FlowEstimator
+from pd_tracker.stream import UdpStream
 
 BALL_NAMES = ('sports ball', 'ball', 'soccer ball')
 
@@ -43,10 +49,12 @@ class Shared:
     def __init__(self):
         self.lock = threading.Lock()
         self.detection = None      # (stamp, (cx, cy), conf, (w, h))
-        self.jpeg = {}
+        self.frame = {}            # name -> (capture stamp, annotated BGR image)
+        self.stream = None         # UdpStream or None
         self.overlay = {}
         self.error = None
         self.inference_ms = 0.0
+        self.flow = None           # dict for /health and the overlay, or None (flow off)
 
 
 def detector_loop(shared, down, cfg, stop):
@@ -79,6 +87,35 @@ def detector_loop(shared, down, cfg, stop):
         shared.error = f'detector: {exc}'
 
 
+def flow_loop(shared, down, hfov, port, stop, work_width=320):
+    """Optical flow on every new down-camera frame -> JSON datagram to the supervisor.
+    Runs beside the detector (CPU, a few ms per frame); a failure here never stops tracking."""
+    try:
+        est = FlowEstimator(hfov, work_width=work_width)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        addr = ('127.0.0.1', port)
+        last, n, t_fps, fps = None, 0, time.monotonic(), 0.0
+        while not stop.is_set():
+            item = down.latest()
+            if item is None or item[0] == last:
+                time.sleep(0.003)
+                continue
+            last = item[0]
+            sample = est.update(item[0], item[1])
+            if sample is None:
+                continue
+            sock.sendto(json.dumps(sample.to_dict()).encode(), addr)
+            n += 1
+            now = time.monotonic()
+            if now - t_fps >= 2.0:
+                fps, n, t_fps = n / (now - t_fps), 0, now
+            rx, ry = sample.rate()
+            shared.flow = {'q': sample.quality, 'tracks': sample.tracks, 'fps': round(fps, 1),
+                           'rate_x': round(rx, 3), 'rate_y': round(ry, 3), 'error': None}
+    except Exception as exc:  # noqa: BLE001 - shown in /health and on video
+        shared.flow = {'error': f'flow: {exc}'}
+
+
 def draw(frame, title, shared, status, det=None, req=None):
     img = frame.copy()
     h, w = img.shape[:2]
@@ -102,10 +139,15 @@ def draw(frame, title, shared, status, det=None, req=None):
                      f'{status["reason"][:48]}')
     if shared.error:
         lines.append(shared.error[:70])
+    fl = shared.flow
+    if fl:
+        lines.append(fl['error'][:70] if fl.get('error') else
+                     f'flow q {fl["q"]:3d} n {fl["tracks"]:3d} {fl["fps"]:.0f} fps  '
+                     f'rate {fl["rate_x"]:+.2f} {fl["rate_y"]:+.2f} rad/s')
     for i, text in enumerate(lines):
         cv2.putText(img, text, (10, 22 + 20 * i), 0, .5, (0, 0, 0), 3)
         cv2.putText(img, text, (10, 22 + 20 * i), 0, .5, (255, 255, 255), 1)
-    return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    return img
 
 
 def no_video(reason):
@@ -113,23 +155,22 @@ def no_video(reason):
     cv2.putText(img, 'NO / STALE VIDEO', (40, 110), 0, .7, (0, 100, 255), 2)
     for i in range(0, min(len(reason or ''), 120), 40):
         cv2.putText(img, reason[i:i + 40], (8, 145 + i // 40 * 18), 0, .4, (255, 255, 255), 1)
-    return cv2.imencode('.jpg', img)[1].tobytes()
+    return img
 
 
 def camera_errors(sources):
     return {name: src.error for name, src in sources.items() if src.error}
 
 
-def page(names):
-    imgs = ''.join(f'<img src="/{n}.mjpg">' for n in names)
-    return ('<!doctype html><meta charset="utf-8"><title>PD Drone Live</title>'
+def page():
+    return ('<!doctype html><meta charset="utf-8"><title>PD Drone</title>'
             '<style>body{background:#101b25;color:#fff;font-family:sans-serif;margin:16px}'
-            'img{width:100%;max-width:960px;display:block;margin-bottom:8px}a{color:#8cf}</style>'
-            f'<h2>PD Drone LIVE</h2>{imgs}<p><a href="/raw.mjpg">raw</a> · '
-            '<a href="/snapshot.jpg">snapshot</a></p><pre id="s"></pre>'
-            '<script>setInterval(async()=>{try{s.textContent=JSON.stringify(await'
-            '(await fetch("/health")).json(),null,1)}catch(e){s.textContent='
-            '"DISCONNECTED"}},1000)</script>').encode()
+            'img{width:100%;max-width:480px;display:block;margin-bottom:8px}</style>'
+            '<h2>PD Drone</h2><p>Live video: QGC (UDP, see "stream" below). '
+            'Snapshot every 2 s:</p><img id="i" src="/snapshot.jpg"><pre id="s"></pre>'
+            '<script>setInterval(async()=>{i.src="/snapshot.jpg?"+Date.now();'
+            'try{s.textContent=JSON.stringify(await(await fetch("/health")).json(),null,1)}'
+            'catch(e){s.textContent="DISCONNECTED"}},2000)</script>').encode()
 
 
 def make_server(bind, port):
@@ -142,8 +183,8 @@ def make_server(bind, port):
 
 
 def serve(server, shared, sources, stop):
-    """sources: {'down': Source, ['front': Source]}. Every viewer shares the frames the tracker
-    already captured; nothing here opens a camera."""
+    """sources: {'down': Source, ['front': Source]}. Serves health and snapshots from the frames
+    the tracker already captured; nothing here opens a camera."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -156,26 +197,10 @@ def serve(server, shared, sources, stop):
             self.wfile.write(body)
 
         def raw_jpeg(self):
-            """(key, jpeg): key is the frame's capture stamp, or a 0.5 s tick for the
-            'no video' placeholder, so a stream sends each frame once."""
             item = sources['down'].latest()
-            if item is None or time.monotonic() - item[0] >= 2:
-                return int(time.monotonic() * 2), no_video(sources['down'].error)
-            return item[0], cv2.imencode('.jpg', item[1], [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
-
-        def stream(self, next_jpeg):
-            self.send_response(200)
-            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            last = object()
-            while not stop.is_set():
-                key, jpeg = next_jpeg()
-                if key != last:
-                    last = key
-                    self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpeg
-                                     + b'\r\n')
-                stop.wait(0.02)
+            img = (no_video(sources['down'].error)
+                   if item is None or time.monotonic() - item[0] >= 2 else item[1])
+            return cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
 
         def do_GET(self):
             try:
@@ -185,25 +210,14 @@ def serve(server, shared, sources, stop):
 
         def route(self, path):
             if path == '/':
-                self.reply('text/html; charset=utf-8', page(sources))
+                self.reply('text/html; charset=utf-8', page())
             elif path == '/health':
                 self.reply('application/json', json.dumps(
                     {**shared.overlay, 'error': shared.error, 'inference_ms': shared.inference_ms,
-                     'camera_error': camera_errors(sources)}).encode())
+                     'camera_error': camera_errors(sources), 'flow': shared.flow,
+                     'stream': shared.stream.describe() if shared.stream else None}).encode())
             elif path == '/snapshot.jpg':
-                self.reply('image/jpeg', self.raw_jpeg()[1])
-            elif path == '/raw.mjpg':
-                self.stream(self.raw_jpeg)
-            elif path[1:-5] in sources and path.endswith('.mjpg'):
-                name = path[1:-5]
-
-                def next_annotated():
-                    with shared.lock:
-                        item = shared.jpeg.get(name)
-                    if item and time.monotonic() - item[0] < 2:
-                        return item
-                    return int(time.monotonic() * 2), no_video(sources[name].error)
-                self.stream(next_annotated)
+                self.reply('image/jpeg', self.raw_jpeg())
             else:
                 self.send_error(404)
 
@@ -216,6 +230,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--config', required=True)
+    ap.add_argument('--stream-host', help='QGC laptop address for the video (overrides '
+                    'stream_host in stage.toml; "" turns the stream off)')
     args = ap.parse_args()
     stage = load_stage(args.config)
     cfg = dict(stage.tracker)
@@ -237,15 +253,31 @@ def main():
     if cfg.get('front_source'):
         if cfg['front_source'] == cfg['down_source']:
             sys.exit('front_source is the same camera as down_source: leave front_source out '
-                     '(one camera is streamed as /down.mjpg and /raw.mjpg)')
+                     '(one camera: the tracker streams it)')
         sources['front'] = open_source(cfg['front_source'])
     down = sources['down']
 
     shared = Shared()
     shared.overlay['dead_zone'] = float(cfg.get('dead_zone', 0.15))
+    stream_host = cfg.get('stream_host', '') if args.stream_host is None else args.stream_host
+    view = cfg.get('stream_view', 'down')
+    if view not in sources:
+        sys.exit(f'stream_view {view!r} is not a configured source ({", ".join(sources)})')
+    if stream_host:
+        shared.stream = UdpStream(stream_host, int(cfg.get('stream_port', 5600)),
+                                  cfg.get('stream_codec', 'h264'),
+                                  int(cfg.get('stream_kbps', 1500)), int(cfg.get('stream_fps', 15)))
     stop = threading.Event()
     detector = threading.Thread(target=detector_loop, args=(shared, down, cfg, stop), daemon=True)
     detector.start()
+    flow_cfg = stage.raw.get('flow', {})
+    flow_thread = None
+    if flow_cfg.get('enabled', False):
+        flow_thread = threading.Thread(
+            target=flow_loop, args=(shared, down, float(cfg.get('hfov_rad', 1.2)),
+                                    int(stage.udp['flow_port']), stop,
+                                    int(flow_cfg.get('work_width', 320))), daemon=True)
+        flow_thread.start()
     serve(server, shared, sources, stop)
 
     sender = RequestSender(stage.udp['request_port'], 'tracker')
@@ -259,7 +291,10 @@ def main():
     search_timeout = float(cfg.get('search_timeout', 12.0))
     hfov, gain = float(cfg.get('hfov_rad', 1.2)), float(cfg.get('gain', 0.65))
     max_speed = stage.limits.max_xy_speed
-    print(f'[tracker] live video http://{bind}:{port}  (raw: /raw.mjpg, /snapshot.jpg)', flush=True)
+    video = (f'{shared.stream.codec} udp://{shared.stream.host}:{shared.stream.port} ({view})'
+             if shared.stream else 'off (no stream_host)')
+    print(f'[tracker] video to QGC: {video}; health http://{bind}:{port}/health; flow '
+          + (f'-> 127.0.0.1:{stage.udp["flow_port"]}' if flow_thread else 'off'), flush=True)
 
     state, last_seen, frozen_reason = 'WAIT_SUPERVISOR', time.monotonic(), None
     cam_errors = {}
@@ -314,22 +349,27 @@ def main():
                 cam_errors = errors
                 print(f'[tracker] camera: {errors or "ok"}', flush=True)
                 bb.write('camera', errors=errors)
-            for name, src in sources.items():
+            if shared.stream:
+                src = sources[view]
                 item = src.latest()
-                if item:
-                    jpeg = draw(item[1], name.upper(), shared, status,
-                                det if name == 'down' and fresh else None,
-                                req if name == 'down' else None)
-                    with shared.lock:
-                        shared.jpeg[name] = (item[0], jpeg)
+                if item and now - item[0] < 2:
+                    shared.stream.put(draw(item[1], view.upper(), shared, status,
+                                           det if view == 'down' and fresh else None,
+                                           req if view == 'down' else None))
+                else:
+                    shared.stream.put(no_video(src.error), real=False)
     except KeyboardInterrupt:
         pass
     finally:
         stop.set()
         server.shutdown()
+        if shared.stream:
+            shared.stream.close()
         # join our threads and release the cameras before the interpreter exits (camera.py
         # CaptureSource.close explains the abort/hang otherwise)
         detector.join(3.0)
+        if flow_thread:
+            flow_thread.join(3.0)
         for src in sources.values():
             src.close()
         bb.write('exit', state=state)

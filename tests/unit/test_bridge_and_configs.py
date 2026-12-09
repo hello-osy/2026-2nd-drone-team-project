@@ -52,13 +52,27 @@ class Bridge(unittest.TestCase):
         for name, change in cases.items():
             with self.subTest(case=name):
                 req = Request(1, 9.99, 't', 'ned', 0.1, 0.0)
-                s, o = core.step(core.init(), 10.0, Vehicle(**{**good, **change}), req, L)
+                s, o = core.step(self.ready(L), 10.0, Vehicle(**{**good, **change}), req, L)
                 phase = core.phase_name(o.phase)
                 self.assertEqual(phase, 'ACTIVE' if name == 'ok' else 'LATCHED', (name, phase))
         lax = core.to_limits(Limits(require_battery=False))
-        s, o = core.step(core.init(), 10.0, Vehicle(**{**good, 'battery_pct': None}),
+        s, o = core.step(self.ready(lax, battery_pct=None), 10.0, Vehicle(**{**good, 'battery_pct': None}),
                          Request(1, 9.99, 't', 'ned', 0.1, 0.0), lax)
         self.assertEqual(core.phase_name(o.phase), 'ACTIVE')
+        # OFFBOARD already on in the very first cycle: never ACTIVE, even when healthy
+        s, o = core.step(core.init(), 10.0, Vehicle(**good), Request(1, 9.99, 't', 'ned', 0.1, 0.0), L)
+        self.assertEqual(core.phase_name(o.phase), 'LATCHED')
+
+    @staticmethod
+    def ready(L, gl=None, **change):
+        """State after one healthy cycle with the pilot flying (STANDBY, ready)."""
+        v = dict(heartbeat_age=0.1, pos_age=0.05, home_known=True, armed=True, in_air=True,
+                 mode='POSCTL', alt=4.0, battery_pct=80, battery_age=0.5,
+                 gps_fix=3, satellites=12, gps_h_acc=0.8, gps_v_acc=1.5, gps_age=0.2)
+        args = (core.init(), 9.95, Vehicle(**{**v, **change}), None, L) + ((gl,) if gl is not None else ())
+        s, o = core.step(*args)
+        assert core.phase_name(o.phase) == 'STANDBY' and o.cmd.is_Some, o
+        return s
 
     def test_gnss_conversion_and_gate(self):
         g = core.to_gnss(Vehicle(gps_fix=3, satellites=12, gps_h_acc=0.8, gps_v_acc=1.5, gps_age=0.2))
@@ -82,7 +96,8 @@ class Bridge(unittest.TestCase):
         for veh, gl, want in ((Vehicle(**v, **{k: good.__dict__[k] for k in ('gps_fix', 'satellites', 'gps_h_acc', 'gps_v_acc', 'gps_age')}), G, 'ACTIVE'),
                               (Vehicle(**v), G, 'LATCHED'),
                               (Vehicle(**v), GnssLimits(), 'ACTIVE')):
-            s, o = core.step(core.init(), 10.0, veh, req, L, core.to_gnss_limits(gl))
+            gl = core.to_gnss_limits(gl)
+            s, o = core.step(self.ready(L, gl), 10.0, veh, req, L, gl)
             self.assertEqual(core.phase_name(o.phase), want)
 
     def test_bad_gnss_config_refused(self):
@@ -150,14 +165,18 @@ class Configs(unittest.TestCase):
                     self.assertEqual(stage.gnss.required, stage.name == 'flight_outdoor')
 
     def test_indoor_is_manual_only(self):
-        """Indoor has no flow sensor: preflight must demand an INVALID position (no OFFBOARD),
-        and PX4 must arm without GPS on baro height with its fence action off."""
+        """Indoor stays manual-only (preflight demands an INVALID position, so no OFFBOARD) even
+        though EKF2 now fuses the down-camera flow; PX4 arms without GPS on baro height, fence off,
+        and the tracker computes the flow that the supervisor relays."""
         path = next(p for p in STAGES if p.parent.parent.name == 'flight_indoor')
         stage = load_stage(path)
         rules = dict(parse_params(path.parent / stage.preflight['params_file']))
         self.assertTrue(stage.preflight.get('manual_only'))
-        self.assertEqual((rules['EKF2_OF_CTRL'], rules['EKF2_HGT_REF'], rules['COM_ARM_WO_GPS'],
-                          rules['GF_ACTION']), ('0', '0', '1', '0'))
+        self.assertEqual((rules['EKF2_OF_CTRL'], rules['EKF2_EV_CTRL'], rules['EKF2_HGT_REF'],
+                          rules['COM_ARM_WO_GPS'], rules['GF_ACTION'], rules['SENS_FLOW_ROT']),
+                         ('0', '4', '0', '1', '0', '0'))
+        self.assertTrue(stage.raw['flow']['enabled'] and stage.raw['flow']['forward']
+                        and stage.raw['flow']['ev'])
         for path in STAGES:
             if path.parent.parent.name != 'flight_indoor':
                 self.assertFalse(load_stage(path).preflight.get('manual_only', False))
@@ -241,6 +260,22 @@ class Helpers(unittest.TestCase):
             child.wait()
             self.assertIsNone(read_pid(d, 'requester'))                     # gone
 
+    def test_pilot_input_matches_params_file(self):
+        from pd_safety.preflight import pilot_input_check
+        rc, joy = [('RC_MAP_KILL_SW', '>0')], [('COM_RC_IN_MODE', '1')]
+        self.assertTrue(pilot_input_check({}, rc)[0])                            # default: rc
+        self.assertFalse(pilot_input_check({}, joy)[0])                          # rc without kill
+        self.assertTrue(pilot_input_check({'pilot_input': 'joystick'}, joy)[0])
+        self.assertFalse(pilot_input_check({'pilot_input': 'joystick'}, rc)[0])
+        self.assertFalse(pilot_input_check({'pilot_input': 'joystick'}, joy + rc)[0])
+        self.assertFalse(pilot_input_check({'pilot_input': 'gamepad'}, joy)[0])
+        self.assertTrue(pilot_input_check({'require_rc': False}, [])[0])         # SITL
+        for path in STAGES:                                                      # real files
+            stage = load_stage(path)
+            rules = parse_params(path.parent / stage.preflight['params_file'])
+            with self.subTest(stage=stage.name):
+                self.assertTrue(pilot_input_check(stage.preflight, rules)[0])
+
     def test_px4_modes_roundtrip(self):
         for name, expect in [('OFFBOARD', 'OFFBOARD'), ('POSCTL', 'POSCTL'),
                              ('HOLD', 'AUTO.LOITER'), ('RTL', 'AUTO.RTL'), ('LAND', 'AUTO.LAND')]:
@@ -300,6 +335,43 @@ class Helpers(unittest.TestCase):
         self.assertEqual(velocity((330, 250), 640, 480, 4)[:2], (0.0, 0.0))   # dead zone
         f, r, _ = velocity((320, 0), 640, 480, 4)
         self.assertGreater(f, 0)
+
+    def test_control_direction_and_limits(self):
+        """The Python shell around Guidance.dfy: units, signs, bad input."""
+        kw = dict(hfov=0.85, gain=0.5, max_speed=0.3, dead_zone=0.15)
+        # rotated frame 480 x 640, 1.5 m up. 100 px right -> 0.141 m/s right, nothing forward
+        f, r, e = velocity((340, 320), 480, 640, 1.5, **kw)
+        self.assertEqual(f, 0.0)
+        self.assertAlmostEqual(r, 0.141, places=2)
+        self.assertAlmostEqual(e, 100 / 480, places=6)
+        fl, rl, _ = velocity((140, 320), 480, 640, 1.5, **kw)
+        self.assertEqual((fl, rl), (0.0, -r))                      # mirror image
+        f, r, _ = velocity((240, 170), 480, 640, 1.5, **kw)        # above the centre = ahead
+        self.assertGreater(f, 0)
+        self.assertEqual(r, 0.0)
+        f, r, _ = velocity((240, 470), 480, 640, 1.5, **kw)        # below = behind
+        self.assertLess(f, 0)
+        # every corner: towards the ball, never faster than max_speed, never zero
+        for cx, cy, sf, sr in ((0, 0, 1, -1), (480, 0, 1, 1), (0, 640, -1, -1), (480, 640, -1, 1)):
+            f, r, _ = velocity((cx, cy), 480, 640, 3.0, **kw)
+            self.assertGreater(f * sf, 0)
+            self.assertGreater(r * sr, 0)
+            self.assertLessEqual(math.hypot(f, r), 0.3 + 1e-9)
+            self.assertGreater(math.hypot(f, r), 0.3 * 15 / 16 - 0.01)    # LimitNormTight
+        # twice as high -> twice the ground distance -> twice the speed (below the limit)
+        lo = velocity((340, 320), 480, 640, 0.6, **kw)[1]
+        hi = velocity((340, 320), 480, 640, 1.2, **kw)[1]
+        self.assertAlmostEqual(hi, 2 * lo, delta=0.002)
+        # bad input: stand still
+        nan, inf = float('nan'), float('inf')
+        for bad in (((nan, 320), 480, 640, 1.5), ((340, inf), 480, 640, 1.5),
+                    ((340, 320), 0, 640, 1.5), ((340, 320), 480, 640, nan),
+                    ((340, 320), 480, 640, 0.0), ((340, 320), 480, 640, -2.0),
+                    ((900, 320), 480, 640, 1.5), ((-5, 320), 480, 640, 1.5)):
+            self.assertEqual(velocity(*bad, **kw)[:2], (0.0, 0.0), bad)
+        for badkw in (dict(kw, hfov=0.0), dict(kw, hfov=nan), dict(kw, gain=-1.0),
+                      dict(kw, max_speed=0.0), dict(kw, dead_zone=0.6)):
+            self.assertEqual(velocity((340, 320), 480, 640, 1.5, **badkw)[:2], (0.0, 0.0), badkw)
 
 
 
@@ -367,15 +439,54 @@ class TrackerCamera(unittest.TestCase):
             down.error = 'camera busy, held by pid 1 (x)'
             health = json.load(urllib.request.urlopen(base + '/health', timeout=3))
             self.assertEqual(health['camera_error'], {'down': down.error})
-            self.assertNotIn(b'front.mjpg', urllib.request.urlopen(base + '/', timeout=3).read())
-            with self.assertRaises(urllib.error.HTTPError):
-                urllib.request.urlopen(base + '/front.mjpg', timeout=3)
-            with urllib.request.urlopen(base + '/raw.mjpg', timeout=3) as r:
-                self.assertIn(b'--frame', r.read(200))
+            self.assertIsNone(health['stream'])                          # no stream_host
+            self.assertIn(b'/snapshot.jpg', urllib.request.urlopen(base + '/', timeout=3).read())
+            for gone in ('/raw.mjpg', '/down.mjpg'):                     # video goes to QGC now
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(base + gone, timeout=3)
         finally:
             stop.set()
             server.shutdown()
             server.server_close()
+
+
+    def test_stream_pipeline(self):
+        from pd_tracker.stream import pipeline
+        h264 = pipeline(480, 640, '192.168.0.5', 5600, 'h264', 1500, 15)
+        self.assertEqual(h264[0], 'gst-launch-1.0')
+        for part in ('width=480', 'height=640', 'framerate=15/1', 'x264enc', 'rtph264pay',
+                     'host=192.168.0.5', 'port=5600', 'bitrate=1500', 'key-int-max=15'):
+            self.assertIn(part, h264)
+        h265 = pipeline(480, 640, '192.168.0.5', 5600, 'h265')
+        self.assertIn('x265enc', h265)
+        self.assertIn('rtph265pay', h265)
+        with self.assertRaises(ValueError):
+            pipeline(480, 640, '192.168.0.5', 5600, 'mjpeg')
+        with self.assertRaises(ValueError):
+            pipeline(480, 640, '', 5600)
+
+    def test_stream_survives_missing_encoder(self):
+        import numpy as np, shutil, time
+        from pd_tracker.stream import UdpStream
+        s = UdpStream('127.0.0.1', 5999, 'h264', 500, 15)
+        try:
+            s.put(np.zeros((64, 48, 3), np.uint8))
+            time.sleep(0.3)
+            if shutil.which('gst-launch-1.0') is None:
+                self.assertEqual(s.describe()['error'], 'gst-launch-1.0 not found')
+            self.assertEqual(s.describe()['to'], 'udp://127.0.0.1:5999')
+        finally:
+            t = time.monotonic()
+            s.close()
+            self.assertLess(time.monotonic() - t, 3.0)
+
+    def test_stage_stream_settings(self):
+        from pd_tracker.stream import CODECS
+        for path in STAGES:
+            tr = load_stage(path).tracker
+            with self.subTest(stage=path.name):
+                self.assertIn(tr.get('stream_codec', 'h264'), CODECS)
+                self.assertIn(tr.get('stream_view', 'down'), ('down', 'front'))
 
 
 if __name__ == '__main__':

@@ -5,6 +5,8 @@ Pixhawk 6C mini + 직접 조립한 기체 + Jetson Orin Nano로 실내에서 비
 
 비행 전에 남은 하드웨어 작업 4가지(RC 수신기, Jetson 전원 납땜, TELEM2 통신선, Jetson·카메라 장착)는 **[docs/hardware.md](docs/hardware.md)**를 따라 해요.
 
+아래 카메라 optical flow로 실내 위치를 잡는 단계(Position 모드)는 **[docs/flow.md](docs/flow.md)**에 있어요. 지금은 flow를 계산해 PX4로 보내고 로그만 남겨요(`EKF2_OF_CTRL 0`).
+
 [← 프로젝트 README](../../README.md) · [이전: HITL](../HITL/README.md) · [다음: 실외 비행](../flight_outdoor/README.md)
 
 ## 실내 비행의 전제
@@ -31,7 +33,7 @@ Pixhawk 6C mini + 직접 조립한 기체 + Jetson Orin Nano로 실내에서 비
 RC 송신기 ─무선─ RC 수신기 → Pixhawk RC IN
 QGC 노트북 ─텔레메트리 무선─ Pixhawk TELEM1
 Pixhawk TELEM2 ─UART 921600─ Jetson   (configs/stage.toml [link], 포트 확인 필요)
-Jetson Wi-Fi → 노트북: SSH, 영상 http://<Jetson IP>:8080   (안전 사슬과 무관)
+Jetson Wi-Fi → 노트북: SSH, 영상 QGC UDP 5600 (H.264/H.265)   (안전 사슬과 무관)
 ```
 
 Jetson은 별도 강압 레귤레이터로, Pixhawk는 전원 모듈로 전원을 분리해서 받아요.

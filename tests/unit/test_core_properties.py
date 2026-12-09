@@ -19,7 +19,7 @@ import SafetyCore                              # noqa: E402
 C = SafetyCore.default__
 G = GnssGate.default__
 ALLOWED = {
-    'DISARMED': {'DISARMED', 'STANDBY', 'ACTIVE', 'BRAKING', 'LATCHED'},
+    'DISARMED': {'DISARMED', 'STANDBY', 'LATCHED'},     # ACTIVE only from STANDBY (ready)
     'STANDBY': {'DISARMED', 'STANDBY', 'ACTIVE', 'BRAKING', 'LATCHED'},
     'ACTIVE': {'DISARMED', 'ACTIVE', 'BRAKING', 'LATCHED'},
     'BRAKING': {'DISARMED', 'BRAKING', 'LATCHED'},
@@ -132,8 +132,13 @@ class CompiledCoreProperties(unittest.TestCase):
             v = random_vehicle(rng, L)
             g = random_gnss(rng, GL)
             before = core.phase_name(s.phase)
+            if before == 'DISARMED':          # the pilot takes off by hand before handing over
+                v = v._replace(offboard=False)
+            was_ready = before == 'STANDBY' and s.reason.is_Ready
             s, o = G.StepG(s, now, v, g, random_request(rng, now), L, GL)
             after = core.phase_name(s.phase)
+            if after in ('ACTIVE', 'BRAKING') and before not in ('ACTIVE', 'BRAKING'):
+                self.assertTrue(was_ready, f'{before} -> {after} without STANDBY/Ready')
             if after == 'ACTIVE':                                     # Active => healthy
                 active_cycles += 1
                 self.assertTrue(active_healthy(v, L), v)
@@ -195,6 +200,95 @@ class CompiledCoreProperties(unittest.TestCase):
         for i, f in enumerate(files):
             with self.subTest(stage=str(f.relative_to(REPO))):
                 self.check_run(f, seed=i)
+
+    def test_core_is_not_a_no_op(self):
+        """The compiled core really forwards, brakes for a bounded time and limits exactly
+        (OutEngage / OutForward / ComputeCmdExact / OutBrake / RunBrakingBounded)."""
+        stage = load_stage(REPO / 'generated/flight_indoor/configs/stage.toml')
+        L = core.to_limits(stage.limits)
+        C = SafetyCore.default__
+
+        def veh(offboard, n=0):
+            return SafetyCore.Vehicle_Vehicle(100, 20, True, True, True, offboard, n, 0, L.altTarget,
+                                              0, 0, 1571, 80, 100, False)
+
+        def req(stamp, vn, ve):
+            return SafetyCore.Option_Some(SafetyCore.Request_Request(stamp, vn, ve, SafetyCore.Option_None()))
+
+        s, o = C.Step(C.Init(), 1000, veh(False), SafetyCore.Option_None(), L)
+        self.assertEqual(core.phase_name(o.phase), 'STANDBY')
+        self.assertEqual(core.command_si(o.cmd), {'vn': 0, 've': 0, 'vd': 0, 'yaw': 1.571})
+        s, o = C.Step(s, 1050, veh(True), req(1040, 0, 0), L)
+        self.assertEqual(core.phase_name(o.phase), 'ACTIVE')
+        self.assertEqual(core.command_si(o.cmd), {'vn': 0, 've': 0, 'vd': 0, 'yaw': 1.571})
+        s, o = C.Step(s, 1100, veh(True), req(1090, 20, -10), L)
+        self.assertEqual((o.cmd.value.vn, o.cmd.value.ve, o.cmd.value.vd), (20, -10, 0))   # unchanged
+        # ramp up to the speed limit: one accel step per cycle, then exactly the request
+        t, seen = 1100, []
+        for _ in range(40):
+            t += 50
+            s, o = C.Step(s, t, veh(True), req(t - 10, L.maxXySpeed, 0), L)
+            seen.append(o.cmd.value.vn)
+        dv = L.maxXyAccel * 50 // 1000
+        self.assertTrue(all(b - a <= dv for a, b in zip([20] + seen, seen)))
+        self.assertEqual(seen[-1], L.maxXySpeed)
+        # at the soft fence the outward part is cut to exactly zero, inward stays free
+        soft = L.fenceNHi - L.fenceMargin
+        _, o = C.Step(s, t + 50, veh(True, soft), req(t + 40, L.maxXySpeed, 0), L)
+        self.assertEqual(o.cmd.value.vn, 0)
+        fence = (L.fenceNLo, L.fenceNHi, L.fenceMargin, L.maxXyAccel)
+        self.assertEqual(C.FenceAxis(soft + 100, 300, *fence), 0)
+        self.assertEqual(C.FenceAxis(soft + 100, -300, *fence), -300)
+        # stale request: zero velocity for less than brake_time, then silent for good
+        t0 = t + 1000
+        s, o = C.Step(s, t0, veh(True), req(t, 100, 0), L)
+        self.assertEqual(core.phase_name(o.phase), 'BRAKING')
+        cycles = 0
+        while core.phase_name(o.phase) == 'BRAKING':
+            self.assertEqual((o.cmd.value.vn, o.cmd.value.ve, o.cmd.value.vd), (0, 0, 0))
+            cycles += 1
+            s, o = C.Step(s, t0 + 50 * cycles, veh(True), req(t0 + 50 * cycles - 10, 100, 0), L)
+            self.assertLessEqual(50 * cycles, L.brakeTime)
+        self.assertEqual(core.phase_name(o.phase), 'LATCHED')
+        self.assertFalse(o.cmd.is_Some)
+        # a clock that jumps backwards while braking ends the brake instead of extending it
+        s2, _ = C.Step(C.Init(), 950, veh(False), SafetyCore.Option_None(), L)
+        s2, o2 = C.Step(s2, 1000, veh(True), SafetyCore.Option_None(), L)
+        self.assertEqual(core.phase_name(o2.phase), 'BRAKING')
+        s2, o2 = C.Step(s2, 1000 - L.brakeTime - 1, veh(True), SafetyCore.Option_None(), L)
+        self.assertEqual(core.phase_name(o2.phase), 'LATCHED')
+
+    def test_no_engage_without_standby(self):
+        """OFFBOARD already on when the supervisor starts (or right after arming): never ACTIVE."""
+        stage = load_stage(REPO / 'generated/flight_indoor/configs/stage.toml')
+        L = core.to_limits(stage.limits)
+        C = SafetyCore.default__
+        v = SafetyCore.Vehicle_Vehicle(100, 20, True, True, True, True, 0, 0, L.altTarget,
+                                       0, 0, 0, 80, 100, False)
+        s, t = C.Init(), 1000
+        for _ in range(100):
+            r = SafetyCore.Option_Some(SafetyCore.Request_Request(t - 10, 100, 0, SafetyCore.Option_None()))
+            s, o = C.Step(s, t, v, r, L)
+            self.assertEqual(core.phase_name(o.phase), 'LATCHED')
+            self.assertFalse(o.cmd.is_Some)
+            t += 50
+        self.assertTrue(s.reason.is_EngagedBeforeReady)
+
+    def test_shadow_has_no_history(self):
+        """The shadow command depends on the picture only, not on what flew before."""
+        stage = load_stage(REPO / 'generated/flight_indoor/configs/stage.toml')
+        L = core.to_limits(stage.limits)
+        C = SafetyCore.default__
+        v = SafetyCore.Vehicle_Vehicle(100, 20, True, True, True, False, 0, 0, L.altTarget,
+                                       0, 0, 0, 80, 100, False)
+        r = SafetyCore.Option_Some(SafetyCore.Request_Request(990, 200, -100, SafetyCore.Option_None()))
+        fresh = C.Init()
+        used = SafetyCore.State_State(fresh.phase, fresh.reason, 0, -250, 250, 900, True, 0, 0)
+        a = C.Step(fresh, 1000, v, r, L)[1].shadow
+        b = C.Step(used, 1000, v, r, L)[1].shadow
+        self.assertTrue(a.is_Some)
+        self.assertEqual(a, b)
+        self.assertEqual((a.value.vn, a.value.ve), (200, -100))
 
     def test_latch_is_sticky_without_reengage(self):
         stage = load_stage(REPO / 'generated' / 'flight_indoor' / 'configs' / 'stage.toml')

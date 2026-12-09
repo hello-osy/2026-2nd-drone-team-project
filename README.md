@@ -4,12 +4,75 @@
 
 2026-2학기 드론의이해와응용 · 3조
 
+## 상태 기계 (FSM)
+
+L3 안전 감독자(Jetson)의 상태는 [SafetyCore.dfy](safety_critical_dafny_supported/common/src/pd_core/SafetyCore.dfy)의 `Phase`이고, 전이는 `Allowed`로 증명돼 있어요. 감독자는 **시동·모드 변경을 하지 않아요.** 조종자와 PX4가 모드를 바꾸면, 감독자는 그걸 보고 setpoint를 보낼지 말지만 정해요.
+
+### 실외 (GPS, OFFBOARD 가능)
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Disarmed
+    Disarmed --> Standby: 시동 ON
+    Standby --> Standby: 건강 검사 (NotReady / Ready, Ready면 0 setpoint만)
+    Standby --> Active: Ready였던 다음 주기에 조종자 OFFBOARD ON + 모두 정상
+    Standby --> Latched: OFFBOARD ON인데 비정상 (NoConsent) / Ready를 거치지 않음 (EngagedBeforeReady)
+    Active --> Active: 신선한 요청 → 제한된 속도 전달
+    Active --> Braking: 건강 이상 / 요청 끊김
+    Braking --> Latched: 제동 시간 끝
+    Active --> Latched: 조종자 OFFBOARD OFF / heartbeat 상실
+    Braking --> Latched: 조종자 OFFBOARD OFF / heartbeat 상실
+    Latched --> Latched: 아무것도 안 보냄 (재진입 금지)
+    Standby --> Disarmed: 시동 OFF
+    Active --> Disarmed: 시동 OFF
+    Braking --> Disarmed: 시동 OFF
+    Latched --> Disarmed: 시동 OFF
+```
+
+| PX4 쪽 (L2) | 동작 |
+|---|---|
+| setpoint 끊김 1 s (`COM_OF_LOSS_T`) | Hold (`COM_OBL_RC_ACT 5`) |
+| RC 상실 0.5 s | Return (`NAV_RCL_ACT 2`) |
+| 지오펜스 이탈 | Return (`GF_ACTION 3`) |
+| 배터리 위험 / 비상 | Return / Land (`COM_LOW_BAT_ACT 3`) |
+| 조종자 스틱·모드 스위치 | 언제든 OFFBOARD를 빼앗음 (`COM_RC_OVERRIDE 3`) |
+
+### 실내 (GPS·광류 없음, 수동 비행 전용)
+
+위치 추정이 없어서 건강 검사가 항상 `PosInvalid`예요. 그래서 감독자는 **Standby(NotReady)에서 벗어나지 않고**, Active·Braking은 도달할 수 없어요. 추적기는 방향만 보여 주는 섀도 모드예요. 비행은 조종자가 PX4 모드로 직접 해요.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "감독자 (L3)" as L3 {
+        [*] --> Disarmed
+        Disarmed --> Standby: 시동 ON
+        Standby --> Standby: NotReady(PosInvalid), 아무것도 안 보냄
+        Standby --> Latched: OFFBOARD ON (NoConsent, PX4도 위치 없어서 거부)
+        Standby --> Disarmed: 시동 OFF
+        Latched --> Disarmed: 시동 OFF
+    }
+    state "PX4 + 조종자 (L2 / L1)" as PX4 {
+        [*] --> 대기
+        대기 --> Altitude: 게임패드 시동 (Altitude / Stabilized)
+        Altitude --> Land: 조종 입력 끊김 0.5 s (NAV_RCL_ACT 3, 위치 없음 → 수직 하강)
+        Altitude --> Land: 배터리 위험 (COM_LOW_BAT_ACT 2)
+        Altitude --> 대기: 스로틀 내려 착륙 → 자동 시동 OFF
+        Land --> 대기: 착지 → 시동 OFF
+        Altitude --> 대기: QGC Emergency Stop (즉시 모터 정지)
+        Land --> 대기: QGC Emergency Stop
+    }
+```
+
+지금은 RC 송신기가 없어서 QGC 게임패드로 조종해요 (`COM_RC_IN_MODE 1`, `stage.toml`의 `pilot_input = "joystick"`). 게임패드 입력과 Emergency Stop이 **둘 다 433 MHz 텔레메트리 무선**으로 가기 때문에, 무선이 끊기면 자동 하강만 남아요. 그물이나 테더는 필수예요. RC가 생기면 `COM_RC_IN_MODE 0`, `RC_MAP_KILL_SW >0`, `pilot_input = "rc"`로 되돌려요.
+
 김서경 / 이훈행 / 오상영
 
 ## 프로젝트 목표
 
 1. **공 추적**: 하방 카메라 + YOLO로 공을 찾고, 공이 화면 중앙 30% 유지 구간을 벗어나면 그쪽으로 천천히(최대 0.7 m/s) 이동
-2. **실시간 중계**: 같은 하방 카메라 영상을 웹으로 송출 (카메라 1대를 추적기가 열고, 영상은 추적기 웹 서버에서 나눠 줘요)
+2. **실시간 중계**: 같은 하방 카메라 영상을 H.264/H.265(RTP/UDP)로 QGC에 송출 (카메라 1대를 추적기가 열고 직접 인코딩해서 보내요)
 3. **안전**: 제어 명령의 우선순위를 단순하게 관리하고, 이중·삼중 안전장치로 **"통제 불능, 원인 불명"인 상황을 만들지 않는 것**이 이번 프로젝트의 핵심 목표
 
 하드웨어: Pixhawk 6C mini (PX4 v1.16) + 직접 조립한 쿼드콥터 + Jetson Orin Nano devkit
@@ -55,10 +118,30 @@
 | Active ⇒ Healthy | ACTIVE면 조종자 OFFBOARD, 텔레메트리 정상, 비행 중, 배터리 정상, 하드 펜스·고도 대역 안. `Health()`와 따로 적어서 검사 하나가 빠지면 증명이 깨짐 | `StepProps` (`ActiveHealthy`), `HealthyWhenNoProblem` |
 | Battery | 배터리 값이 기준 미만, PX4 배터리 경고, **값을 모르거나 5초 넘게 안 옴**(`require_battery`) → ACTIVE 불가 | `BatteryOk`, `ActiveHealthy` |
 | No Consent | 건강하지 않은데 OFFBOARD가 켜지면 즉시 LATCHED, 0 setpoint도 안 보냄 | `NoConsentLatches` |
+| Standby First | ACTIVE는 직전 주기가 "STANDBY·Ready"(조종자 조종 중, 0 setpoint 송신)였을 때만 진입. 감독자가 OFFBOARD 도중에 (재)시작되거나 시동 직후 OFFBOARD면 LATCHED | `ActiveOnlyAfterReady`, `OutEngagedBeforeReady` |
 | GNSS Gate | `[gnss] required`(실외)면 3D 이상 fix·위성 수·정확도·나이가 기준 안일 때만 ACTIVE. 위치 유효 플래그만 약하게 만들므로 위 속성이 그대로 유지됨 | `GnssGate.StepGProps`, `RunGSafe`, `NoFixNeverActive` |
 | Command Arbitration | 안전 조건이 걸리면 요청 내용은 결과에 영향을 주지 못함 | `ArbitrationSafetyWins` |
 | Configuration Validation | 설정값 모순 검사, 감독자 범위가 PX4 한계 안에 들어감 | `ProblemsEmptyIffValid`, `NestedFenceInsideCircle` |
 | Loop Invariant | 감독자 루프를 **임의의 입력 순서**로 돌려도 위 속성이 매 주기 성립 | `SafetyTrace.RunSafe`, `RunLatchHolds` |
+
+### 기능 명세: "안전하지만 쓸모없는 구현"도 걸러내기
+
+위 표는 전부 "하지 않는 것"이라, 아무것도 안 보내거나 항상 0을 내는 구현도 통과해요. 그래서 "무엇을 하는지"도 증명했어요 (기준: 모든 결과를 다루는가, 출력을 입력과 연결하는가, 상수·no-op 구현이 통과하는가, 구체적인 예로 확인했는가).
+
+| 대상 | 증명한 내용 | 위치 |
+|---|---|---|
+| FSM 결과표 | 단계·입력의 **모든 조합 15가지**에 대해 출력과 다음 상태 전체를 정확히 명시. 빠진 경우 없음 | `OutLinkLost` … `OutReengage`, `OutcomeTableComplete` |
+| 송신 조건 | 명령을 보낼지 말지는 기체·상태만으로 결정 (요청 내용과 무관). 0이 아닌 명령은 ACTIVE에서만 | `CommandsExactly`, `MotionOnlyWhenActive` |
+| 제동 시간 | BRAKING은 `brake_time` 창 안에서만 유지, 창은 연장 불가. 시계가 뒤로 가도 끝남 | `EndsBraking`, `SafetyTrace.RunBrakingBounded` |
+| 지오펜스 | 한계 안의 속도는 **그대로** 통과, 줄일 땐 허용되는 **최대** 속도, 소프트 펜스 밖에선 바깥쪽 0·안쪽 자유, 제동거리가 실제로 펜스 안에서 끝남 | `FenceAxisExact`, `FenceAxisMaximal`, `FenceAxisBlocksOutward`, `FenceStopsInside` |
+| 명령 계산 | 한계 안의 요청은 그대로 전달, 방향이 뒤집히지 않음, 한 주기에 가속 한 스텝 이하, 요청 0이면 감속만, yaw는 잠근 값 | `ComputeCmdExact`, `ComputeCmdShape` |
+| 고도 유지(호버) | 목표는 대역 안으로 클램프, 수직 명령은 항상 목표 쪽, 목표에서 정확히 0 | `ComputeCmdAltitude` |
+| 속도 제한 | 한계 안이면 그대로, 줄여도 한계의 15/16 이상 유지, 0으로 만들지 않음 | `LimitNorm`, `LimitNormTight`, `LimitNormKeepsMoving` |
+| Health / 설정 / GNSS | 문제가 없을 때만 정상, 보고한 이유가 실제 원인. 설정 문제 이름이 해당 규칙과 1:1. 좋은 fix는 반드시 통과하고 게이트가 결과를 바꾸지 않음 | `HealthExact`, `ProblemsExact`, `GoodIsOk`, `GoodFixIsStep` |
+| YOLO → 이동 방향 | [Guidance.dfy](safety_critical_dafny_supported/common/src/pd_core/Guidance.dfy): 공 없음·화면 밖·고도 없음·잘못된 설정 → 정지, 유지 구역 → 정지, 그 외엔 공 쪽으로(축별 부호), 속력 ≤ 최대, 한계 안에선 정확히 gain × 지면 오차, 0이 되지 않음. `pd_tracker/control.py`는 단위 변환만 함 | `GuideNoBall`, `GuideRejects`, `GuideDeadZone`, `GuideDirection`, `GuideExact`, `GuideMoves` |
+| 증명으로 쓴 테스트 | 실내 설정값으로 한 비행 전체(대기→ACTIVE→전달→제동→LATCHED→시동 끔), 거부 사례, 펜스·방향 계산의 구체적 숫자. 명세만으로 값이 하나로 정해지는지 확인 | [SafetyExamples.dfy](safety_critical_dafny_supported/common/src/pd_core/SafetyExamples.dfy) |
+
+`tests/long/dafny_mutation.py`에 "항상 0", "항상 LATCHED", "부호 반대" 같은 변이를 넣어 위 명세가 실제로 잡아내는지 확인해요.
 
 **증명하지 않은 것**
 - 실제 기체가 펜스를 넘지 않는다는 것: 관성, 위치 추정 오차, 통신 지연은 PX4 지오펜스(L2)와 시험으로 다뤄요. 여유값 계산: [fence-margin.md](not_safety_critical/common/docs/fence-margin.md).

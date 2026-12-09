@@ -46,6 +46,21 @@ class default__:
         return (((((((3) <= ((G).minFixType)) and (((G).minFixType) <= ((g).fixType))) and (((g).fixType) <= (6))) and (((g).numSv) >= ((G).minSv))) and (((g).hAcc) <= ((G).maxHAcc))) and (((g).vAcc) <= ((G).maxVAcc))) and (((0) <= ((g).age)) and (((g).age) <= ((G).maxAge)))
 
     @staticmethod
+    def GnssBroken(G, p):
+        source0_ = p
+        if True:
+            if source0_.is_FixTypeRange:
+                return not(((3) <= ((G).minFixType)) and (((G).minFixType) <= (6)))
+        if True:
+            if source0_.is_TooFewSatellites:
+                return ((G).minSv) < (4)
+        if True:
+            if source0_.is_AccuracyNotPositive:
+                return (((G).maxHAcc) <= (0)) or (((G).maxVAcc) <= (0))
+        if True:
+            return ((G).maxAge) <= (0)
+
+    @staticmethod
     def Gated(v, g, G):
         if (G).required:
             d_0_dt__update__tmp_h0_ = v
