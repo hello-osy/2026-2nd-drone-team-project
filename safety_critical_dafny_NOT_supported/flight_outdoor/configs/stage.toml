@@ -13,19 +13,25 @@ baud = 921600
 max_xy_speed = 0.7
 max_xy_accel = 1.0
 max_z_speed = 0.4
-alt_target = 4.0
-alt_min = 3.0
+# Altitude in OFFBOARD: the altitude at hand-over is held (clamped into alt_min..alt_max), and the
+# pilot's throttle stick moves it (require_sticks). Below alt_min - alt_margin = 2.0 m (or above
+# 6.5 m) the supervisor brakes and stops; PX4 then switches to Position (COM_OBL_RC_ACT 0).
+alt_target = 4.0                # only for requests that carry no altitude AND no lock (unused in flight)
+alt_min = 2.5
 alt_max = 6.0
-alt_margin = 0.7
+alt_margin = 0.5
 fence_north = [-6.0, 6.0]
 fence_east = [-8.0, 8.0]
 fence_margin = 2.0               # >= GPS error + latency + overshoot: docs/fence-margin.md
 request_timeout = 0.3
 brake_time = 1.5
-min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
-allow_reengage = false
+min_battery_pct = 30            # > BAT_LOW_THR: tracker hands back before PX4 warns (was 50; relaxed 2026-12-10, see px4-outdoor.params)
+allow_reengage = true            # after a latch: pilot leaves OFFBOARD (Position), 3 s later the supervisor is back in STANDBY
+#                                  and OFFBOARD may be switched on again without landing. Never re-enters by itself
 require_battery = true          # unknown/stale battery data -> brake
 battery_timeout = 5.0
+require_sticks = true           # throttle = altitude up/down; roll/pitch/yaw beyond 30 % = pilot takes over (supervisor
+#                                 goes silent, PX4 -> Position after COM_OF_LOSS_T); no stick data for 0.5 s -> brake
 
 [gnss]                          # GnssGate.dfy: ACTIVE only with a good, fresh GPS fix
 required = true
@@ -42,25 +48,45 @@ max_age_s = 900
 require_rc = true
 require_gps = true
 min_satellites = 10
-min_battery_pct = 90
+min_battery_pct = 40            # takeoff gate for the supervisor (90 -> 70 -> 40 at the user's request); PX4 warns at 25 %, Return at 15 %
 
 [tracker]
 down_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, points down (by-id: /dev/videoN can swap on reboot)
-# One camera: the tracker is its only owner (YOLO + live video). No front_source; view or record
-# through the tracker's web server (/down.mjpg, /raw.mjpg, /snapshot.jpg), never the device.
+# One camera: the tracker is its only owner (YOLO + live video). No front_source; never open the
+# device elsewhere: watch in QGC (stream below), grab stills from /snapshot.jpg.
 rotation_deg = 270              # rotate 90° left (CCW); same value verified indoors
 flip = false
 weights = "../../concept_design/models/soccer_yolo_real_v2.pt"   # phone-screen footage via this camera (see .json): verify on the real ball, then retrain
 device = "cuda:0"
 imgsz = 640                     # real_v2 is trained and validated at 640; small balls vanish at 320
 conf = 0.35
-hfov_rad = 1.2                  # TODO measure: FOV across the ROTATED frame (480 px wide = the camera's vertical FOV at 640x480), radians
+hfov_rad = 0.85                 # measured 2026-12-09: FOV across the ROTATED frame (480 px = camera vertical FOV at 640x480), A4 at 43 cm -> 39 cm wide, 0.83..0.87 rad
 gain = 0.6
 dead_zone = 0.15
 max_detection_age = 0.5
 search_timeout = 12.0
 web_bind = "0.0.0.0"
 web_port = 8080
+# Live video to QGC: annotated down camera, RTP/UDP. QGC: Application Settings -> Video ->
+# "UDP h.264 Video Stream" (or h.265), port 5600. stream_host = the QGC laptop's IPv4 on the same
+# network; override per session with: tracker.sh --stream-host <laptop IP>  ("" = off).
+stream_host = ""
+stream_port = 5600
+stream_codec = "h264"           # h264 | h265 (no HW encoder on the Orin Nano: h265 costs more CPU)
+stream_kbps = 1500
+stream_fps = 15
+# Flight video on the Jetson's SSD: the down camera while the supervisor is ACTIVE (autonomous
+# flight) and the camera delivers frames. logs/flight_outdoor/video/offboard-<start time>.ts,
+# H.264 in MPEG-TS, key frame every second, fsync every second: a file cut off by a power loss
+# plays up to its last second (pd_tracker/record.py). About 22 MB per minute at 3000 kbit/s.
+record = true
+record_kbps = 3000
+record_fps = 15
+record_overlay = false          # false: the clean picture (also usable to retrain the detector); true: with boxes and text
+
+[flow]                          # down-camera optical flow: OFF outdoors. The outdoor params have
+enabled = false                 # EKF2_OF_CTRL 1, so forwarding here would feed EKF2 directly.
+forward = false                 # Turn on only after the indoor sign/scale checks (docs/flow.md)
 
 [mission]
 waypoints = [[0, 0, 4], [4, 0, 4], [4, 4, 4], [0, 4, 4], [0, 0, 4]]

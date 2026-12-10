@@ -31,6 +31,60 @@ class default__:
         return ((((((((((((((((default__.Check(((L).maxXySpeed) > (0), Problem_SpeedNotPositive())) + (default__.Check(((L).maxXyAccel) > (0), Problem_AccelNotPositive()))) + (default__.Check(((L).maxZSpeed) > (0), Problem_ZSpeedNotPositive()))) + (default__.Check(((L).altKpMilli) > (0), Problem_GainNotPositive()))) + (default__.Check((((L).altMin) < ((L).altTarget)) and (((L).altTarget) < ((L).altMax)), Problem_AltitudeOrder()))) + (default__.Check((((L).altMargin) >= (0)) and (((L).fenceMargin) >= (0)), Problem_MarginNegative()))) + (default__.Check((((L).altMin) - ((L).altMargin)) > (default__.MIN__FLOOR__MM), Problem_AltitudeFloorTooLow()))) + (default__.Check((((L).fenceNLo) < (0)) and ((0) < ((L).fenceNHi)), Problem_FenceNorthNoHome()))) + (default__.Check((((L).fenceELo) < (0)) and ((0) < ((L).fenceEHi)), Problem_FenceEastNoHome()))) + (default__.Check((MathUtil.default__.Min((0) - ((L).fenceNLo), (L).fenceNHi)) > ((L).fenceMargin), Problem_FenceNorthTooNarrow()))) + (default__.Check((MathUtil.default__.Min((0) - ((L).fenceELo), (L).fenceEHi)) > ((L).fenceMargin), Problem_FenceEastTooNarrow()))) + (default__.Check(((((((L).requestTimeout) > (0)) and (((L).telemetryTimeout) > (0))) and (((L).heartbeatTimeout) > (0))) and (((L).brakeTime) > (0))) and (((L).periodMs) > (0)), Problem_TimeoutNotPositive()))) + (default__.Check(((L).requestTimeout) < ((L).brakeTime), Problem_RequestTimeoutNotBelowBrake()))) + (default__.Check(((2) * ((L).periodMs)) <= ((L).requestTimeout), Problem_PeriodTooLong()))) + (default__.Check(((0) <= ((L).minBatteryPct)) and (((L).minBatteryPct) <= (100)), Problem_BatteryOutOfRange()))) + (default__.Check(((L).reengageDelay) >= (0), Problem_ReengageDelayNegative()))) + (default__.Check(((L).batteryTimeout) > (0), Problem_BatteryTimeoutNotPositive()))
 
     @staticmethod
+    def Broken(L, p):
+        source0_ = p
+        if True:
+            if source0_.is_SpeedNotPositive:
+                return ((L).maxXySpeed) <= (0)
+        if True:
+            if source0_.is_AccelNotPositive:
+                return ((L).maxXyAccel) <= (0)
+        if True:
+            if source0_.is_ZSpeedNotPositive:
+                return ((L).maxZSpeed) <= (0)
+        if True:
+            if source0_.is_GainNotPositive:
+                return ((L).altKpMilli) <= (0)
+        if True:
+            if source0_.is_AltitudeOrder:
+                return not((((L).altMin) < ((L).altTarget)) and (((L).altTarget) < ((L).altMax)))
+        if True:
+            if source0_.is_MarginNegative:
+                return (((L).altMargin) < (0)) or (((L).fenceMargin) < (0))
+        if True:
+            if source0_.is_AltitudeFloorTooLow:
+                return (((L).altMin) - ((L).altMargin)) <= (default__.MIN__FLOOR__MM)
+        if True:
+            if source0_.is_FenceNorthNoHome:
+                return not((((L).fenceNLo) < (0)) and ((0) < ((L).fenceNHi)))
+        if True:
+            if source0_.is_FenceEastNoHome:
+                return not((((L).fenceELo) < (0)) and ((0) < ((L).fenceEHi)))
+        if True:
+            if source0_.is_FenceNorthTooNarrow:
+                return (MathUtil.default__.Min((0) - ((L).fenceNLo), (L).fenceNHi)) <= ((L).fenceMargin)
+        if True:
+            if source0_.is_FenceEastTooNarrow:
+                return (MathUtil.default__.Min((0) - ((L).fenceELo), (L).fenceEHi)) <= ((L).fenceMargin)
+        if True:
+            if source0_.is_TimeoutNotPositive:
+                return ((((((L).requestTimeout) <= (0)) or (((L).telemetryTimeout) <= (0))) or (((L).heartbeatTimeout) <= (0))) or (((L).brakeTime) <= (0))) or (((L).periodMs) <= (0))
+        if True:
+            if source0_.is_RequestTimeoutNotBelowBrake:
+                return ((L).requestTimeout) >= ((L).brakeTime)
+        if True:
+            if source0_.is_PeriodTooLong:
+                return ((2) * ((L).periodMs)) > ((L).requestTimeout)
+        if True:
+            if source0_.is_BatteryOutOfRange:
+                return not(((0) <= ((L).minBatteryPct)) and (((L).minBatteryPct) <= (100)))
+        if True:
+            if source0_.is_ReengageDelayNegative:
+                return ((L).reengageDelay) < (0)
+        if True:
+            return ((L).batteryTimeout) <= (0)
+
+    @staticmethod
     def NestedInPx4(L, gfHor, gfVer, px4MaxXy):
         d_0_cn_ = MathUtil.default__.Max((0) - ((L).fenceNLo), (L).fenceNHi)
         d_1_ce_ = MathUtil.default__.Max((0) - ((L).fenceELo), (L).fenceEHi)
@@ -43,18 +97,18 @@ class default__:
 class Limits:
     @classmethod
     def default(cls, ):
-        return lambda: Limits_Limits(int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), False, int(0), False, int(0))
+        return lambda: Limits_Limits(int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), False, int(0), False, int(0), False)
     def __ne__(self, __o: object) -> bool:
         return not self.__eq__(__o)
     @property
     def is_Limits(self) -> bool:
         return isinstance(self, Limits_Limits)
 
-class Limits_Limits(Limits, NamedTuple('Limits', [('maxXySpeed', Any), ('maxXyAccel', Any), ('maxZSpeed', Any), ('altKpMilli', Any), ('altTarget', Any), ('altMin', Any), ('altMax', Any), ('altMargin', Any), ('fenceNLo', Any), ('fenceNHi', Any), ('fenceELo', Any), ('fenceEHi', Any), ('fenceMargin', Any), ('requestTimeout', Any), ('telemetryTimeout', Any), ('heartbeatTimeout', Any), ('brakeTime', Any), ('periodMs', Any), ('minBatteryPct', Any), ('allowReengage', Any), ('reengageDelay', Any), ('requireBattery', Any), ('batteryTimeout', Any)])):
+class Limits_Limits(Limits, NamedTuple('Limits', [('maxXySpeed', Any), ('maxXyAccel', Any), ('maxZSpeed', Any), ('altKpMilli', Any), ('altTarget', Any), ('altMin', Any), ('altMax', Any), ('altMargin', Any), ('fenceNLo', Any), ('fenceNHi', Any), ('fenceELo', Any), ('fenceEHi', Any), ('fenceMargin', Any), ('requestTimeout', Any), ('telemetryTimeout', Any), ('heartbeatTimeout', Any), ('brakeTime', Any), ('periodMs', Any), ('minBatteryPct', Any), ('allowReengage', Any), ('reengageDelay', Any), ('requireBattery', Any), ('batteryTimeout', Any), ('requireSticks', Any)])):
     def __dafnystr__(self) -> str:
-        return f'SafetyConfig.Limits.Limits({_dafny.string_of(self.maxXySpeed)}, {_dafny.string_of(self.maxXyAccel)}, {_dafny.string_of(self.maxZSpeed)}, {_dafny.string_of(self.altKpMilli)}, {_dafny.string_of(self.altTarget)}, {_dafny.string_of(self.altMin)}, {_dafny.string_of(self.altMax)}, {_dafny.string_of(self.altMargin)}, {_dafny.string_of(self.fenceNLo)}, {_dafny.string_of(self.fenceNHi)}, {_dafny.string_of(self.fenceELo)}, {_dafny.string_of(self.fenceEHi)}, {_dafny.string_of(self.fenceMargin)}, {_dafny.string_of(self.requestTimeout)}, {_dafny.string_of(self.telemetryTimeout)}, {_dafny.string_of(self.heartbeatTimeout)}, {_dafny.string_of(self.brakeTime)}, {_dafny.string_of(self.periodMs)}, {_dafny.string_of(self.minBatteryPct)}, {_dafny.string_of(self.allowReengage)}, {_dafny.string_of(self.reengageDelay)}, {_dafny.string_of(self.requireBattery)}, {_dafny.string_of(self.batteryTimeout)})'
+        return f'SafetyConfig.Limits.Limits({_dafny.string_of(self.maxXySpeed)}, {_dafny.string_of(self.maxXyAccel)}, {_dafny.string_of(self.maxZSpeed)}, {_dafny.string_of(self.altKpMilli)}, {_dafny.string_of(self.altTarget)}, {_dafny.string_of(self.altMin)}, {_dafny.string_of(self.altMax)}, {_dafny.string_of(self.altMargin)}, {_dafny.string_of(self.fenceNLo)}, {_dafny.string_of(self.fenceNHi)}, {_dafny.string_of(self.fenceELo)}, {_dafny.string_of(self.fenceEHi)}, {_dafny.string_of(self.fenceMargin)}, {_dafny.string_of(self.requestTimeout)}, {_dafny.string_of(self.telemetryTimeout)}, {_dafny.string_of(self.heartbeatTimeout)}, {_dafny.string_of(self.brakeTime)}, {_dafny.string_of(self.periodMs)}, {_dafny.string_of(self.minBatteryPct)}, {_dafny.string_of(self.allowReengage)}, {_dafny.string_of(self.reengageDelay)}, {_dafny.string_of(self.requireBattery)}, {_dafny.string_of(self.batteryTimeout)}, {_dafny.string_of(self.requireSticks)})'
     def __eq__(self, __o: object) -> bool:
-        return isinstance(__o, Limits_Limits) and self.maxXySpeed == __o.maxXySpeed and self.maxXyAccel == __o.maxXyAccel and self.maxZSpeed == __o.maxZSpeed and self.altKpMilli == __o.altKpMilli and self.altTarget == __o.altTarget and self.altMin == __o.altMin and self.altMax == __o.altMax and self.altMargin == __o.altMargin and self.fenceNLo == __o.fenceNLo and self.fenceNHi == __o.fenceNHi and self.fenceELo == __o.fenceELo and self.fenceEHi == __o.fenceEHi and self.fenceMargin == __o.fenceMargin and self.requestTimeout == __o.requestTimeout and self.telemetryTimeout == __o.telemetryTimeout and self.heartbeatTimeout == __o.heartbeatTimeout and self.brakeTime == __o.brakeTime and self.periodMs == __o.periodMs and self.minBatteryPct == __o.minBatteryPct and self.allowReengage == __o.allowReengage and self.reengageDelay == __o.reengageDelay and self.requireBattery == __o.requireBattery and self.batteryTimeout == __o.batteryTimeout
+        return isinstance(__o, Limits_Limits) and self.maxXySpeed == __o.maxXySpeed and self.maxXyAccel == __o.maxXyAccel and self.maxZSpeed == __o.maxZSpeed and self.altKpMilli == __o.altKpMilli and self.altTarget == __o.altTarget and self.altMin == __o.altMin and self.altMax == __o.altMax and self.altMargin == __o.altMargin and self.fenceNLo == __o.fenceNLo and self.fenceNHi == __o.fenceNHi and self.fenceELo == __o.fenceELo and self.fenceEHi == __o.fenceEHi and self.fenceMargin == __o.fenceMargin and self.requestTimeout == __o.requestTimeout and self.telemetryTimeout == __o.telemetryTimeout and self.heartbeatTimeout == __o.heartbeatTimeout and self.brakeTime == __o.brakeTime and self.periodMs == __o.periodMs and self.minBatteryPct == __o.minBatteryPct and self.allowReengage == __o.allowReengage and self.reengageDelay == __o.reengageDelay and self.requireBattery == __o.requireBattery and self.batteryTimeout == __o.batteryTimeout and self.requireSticks == __o.requireSticks
     def __hash__(self) -> int:
         return super().__hash__()
 

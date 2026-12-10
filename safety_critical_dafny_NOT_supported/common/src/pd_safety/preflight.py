@@ -79,6 +79,30 @@ class Report:
         return all(ok for ok, _, _ in self.rows)
 
 
+PILOT_INPUTS = {                      # pilot_input -> rules its params file must contain
+    'rc': {'RC_MAP_KILL_SW': '>0'},     # an RC kill switch
+    'joystick': {'COM_RC_IN_MODE': '1'},  # QGC gamepad only; the kill is a QGC button
+}
+
+
+def pilot_input_check(pf, rules):
+    """(ok, item, detail): the params file matches the stage's pilot input. With a gamepad there
+    is no RC kill switch, so RC_MAP_KILL_SW must not be required; with RC it must be. A mismatch
+    means someone switched one file and forgot the other."""
+    if not pf.get('require_rc', True):
+        return True, 'pilot input', 'not required (require_rc = false)'
+    kind = pf.get('pilot_input', 'rc')
+    if kind not in PILOT_INPUTS:
+        return False, 'pilot input', f'unknown pilot_input {kind!r} (rc | joystick)'
+    rules = dict(rules)
+    missing = [f'{n} {v}' for n, v in PILOT_INPUTS[kind].items() if rules.get(n) != v]
+    if kind == 'joystick' and 'RC_MAP_KILL_SW' in rules:
+        missing.append('no RC_MAP_KILL_SW rule (there is no RC)')
+    if missing:
+        return False, f'pilot input ({kind})', 'params file needs: ' + ', '.join(missing)
+    return True, f'pilot input ({kind})', 'params file matches'
+
+
 def position_check(pf, pos_ok):
     """(ok, item, detail) for the position row. A manual_only stage (indoor without a flow
     sensor) needs the position to be INVALID: then core.telemetry_valid keeps the supervisor
@@ -142,6 +166,7 @@ def main():
         link.maintain()
         time.sleep(0.05)
 
+    report.add(*pilot_input_check(pf, parse_params(params_file)))
     params = {}
     for name, expected in parse_params(params_file):
         actual = link.get_param(name)
@@ -163,8 +188,19 @@ def main():
         report.add(v.gps_fix >= 3 and v.satellites >= min_sat, 'GPS',
                    f'fix {v.gps_fix}, {v.satellites} sats (min 3D, {min_sat})')
     if pf.get('require_rc', True):
-        report.add(v.rc_ok is True, 'RC receiver',
-                   {True: 'healthy', False: 'unhealthy', None: 'not reported'}[v.rc_ok])
+        joystick = pf.get('pilot_input', 'rc') == 'joystick'
+        report.add(v.rc_ok is True, 'pilot input live' if joystick else 'RC receiver',
+                   {True: 'healthy', False: 'unhealthy',
+                    None: 'not reported (QGC joystick on and sending?)' if joystick
+                    else 'not reported'}[v.rc_ok])
+
+    if stage.limits.require_sticks:
+        # The core reads the sticks in ACTIVE (altitude nudge, take-over) and refuses to be
+        # ready without them: check here that PX4 really sends them to us.
+        fresh = v.stick_age <= stage.limits.telemetry_timeout
+        report.add(fresh, 'pilot sticks (MANUAL_CONTROL)',
+                   f'throttle {v.stick_z:+.2f}, roll/pitch/yaw {v.stick_move:.2f}' if fresh
+                   else 'no stick report from PX4 (transmitter on? RC calibrated?)')
 
     if report.go:
         ok_file.write_text(json.dumps({'time': time.time(), 'config': str(stage.path),

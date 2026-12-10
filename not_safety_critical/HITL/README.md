@@ -71,7 +71,7 @@ bash generated/SITL/scripts/pilot.sh takeoff
 bash generated/SITL/scripts/pilot.sh offboard
 ```
 
-영상은 `http://<Jetson IP>:8080`에서 봐요. 고장 주입은 Jetson에서 실행해요. 관찰자 연결이 없으니 PX4 쪽 결과는 PC의 `pilot.sh status`나 QGC로 확인해요.
+영상은 QGC(UDP 5600, `tracker.sh --stream-host <PC IP>`)에서 봐요. 고장 주입은 Jetson에서 실행해요. 관찰자 연결이 없으니 PX4 쪽 결과는 PC의 `pilot.sh status`나 QGC로 확인해요.
 
 ```bash
 bash generated/HITL/scripts/faults.sh

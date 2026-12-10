@@ -46,9 +46,10 @@ bash generated/flight_outdoor/scripts/mission.sh
 - [ ] 조종자가 Position 모드로 이륙 → 4 m 호버 → 감독자가 `STANDBY: ready` 상태인지 확인
 - [ ] OFFBOARD 스위치 → 감독자 `ACTIVE` → 4 m 사각형 웨이포인트를 0.5 m/s로 비행
 - [ ] **RC 통제권 확인 1**: 비행 중 모드 스위치 → Position → 감독자 즉시 `LATCHED`, 기체가 그 자리에 정지
-- [ ] **RC 통제권 확인 2**: (새 비행) 비행 중 스틱을 움직이면 조종권이 넘어옴 (`COM_RC_OVERRIDE`)
-- [ ] **RC 통제권 확인 3**: `mission.sh`를 Ctrl+C로 종료 → BRAKING → LATCHED → PX4 Hold
-- [ ] LATCHED 후 OFFBOARD 스위치를 다시 올려도 진입하지 않는지 확인 (재진입 금지)
+- [ ] **RC 통제권 확인 2**: (새 비행) OFFBOARD 중 롤/피치/요 스틱을 30 % 넘게 움직이면 QGC에 `Supervisor LATCHED: PilotSticks`, 약 1초 뒤 Position. 모드 스위치는 즉시 Position
+- [ ] **고도 조절**: OFFBOARD로 넘긴 고도를 유지하는지, 스로틀을 올리고 내리면 2.5~6 m 안에서 따라 움직이는지, 중앙에 두면 멈추는지
+- [ ] **RC 통제권 확인 3**: `mission.sh`를 Ctrl+C로 종료 → BRAKING → LATCHED → PX4 Position
+- [ ] LATCHED 후 OFFBOARD 스위치를 그대로 두면 다시 진입하지 않는지 확인. Position으로 바꾸고 3초 뒤 QGC에 `Supervisor READY`가 뜬 다음 OFFBOARD로 바꾸면 다시 진입하는지 확인 (`allow_reengage = true`)
 - [ ] 바람 속에서 웨이포인트 정확도 확인 (`accept_radius` 0.4 m)
 
 **통과 기준**: 세 가지 회수 방법 모두 1초 안에 조종권이 넘어오고, 블랙박스에 이유가 기록됨
@@ -70,7 +71,7 @@ bash generated/flight_outdoor/scripts/tracker.sh
 
 ## 10. 실외 추적 + 실시간 영상 송출
 
-- [ ] 노트북에서 하방 영상(`http://<Jetson>:8080`, 중계용)을 보면서 추적. 녹화가 필요하면 `/raw.mjpg`를 받아서 저장해요(카메라를 직접 열지 않기)
+- [ ] QGC 비디오 창에서 하방 영상(H.264/H.265, UDP 5600, `tracker.sh --stream-host <노트북 IP>`)을 보면서 추적. 녹화는 QGC 녹화 버튼으로 해요(카메라를 직접 열지 않기)
 - [ ] 통신 거리에 따른 영상 끊김 확인. 영상이 끊겨도 비행은 정상이어야 해요
 - [ ] 고정 카메라와 같은 공 경로로 비교 촬영 (발표 자료용)
 
@@ -84,23 +85,23 @@ bash generated/flight_outdoor/scripts/tracker.sh
 bash generated/flight_outdoor/scripts/faults.sh
 ```
 
-시나리오가 끝날 때마다 조종자가 화면 안내에 따라 다시 OFFBOARD로 전환해요. 실기체는 재진입이 금지돼 있어서, 착륙·시동 끄기 후 다시 이륙해야 할 수도 있어요.
+시나리오가 끝날 때마다 조종자가 화면 안내에 따라 다시 OFFBOARD로 전환해요. 실외는 재진입이 켜져 있어요: Position으로 바꾸고 `Supervisor READY`를 본 뒤 다시 OFFBOARD로 전환해요.
 
 | 시나리오 | 기대 결과 | 판정 |
 |---|---|---|
 | `bogus_request` | 명령 ≤ `max_xy_speed` | 자동 |
 | `fence_push` | 하드 펜스 안에서 정지. 바람 속 제동거리가 소프트 펜스 여유(1.5 m) 안 | 자동 + 육안 |
 | `pilot_override` | 조종자가 Position으로 → 즉시 LATCHED | 자동 |
-| `tracker_freeze`, `tracker_kill` | BRAKING → LATCHED → PX4 Hold | 자동 + QGC 모드 확인 |
-| `supervisor_kill` (따로 실행) | 1초 후 PX4 Hold | QGC 모드 확인 + ULog |
-| `supervisor_freeze` (따로 실행) | 1초 후 PX4 Hold, 재개 후에도 명령 없음 | QGC 모드 확인 + ULog |
+| `tracker_freeze`, `tracker_kill` | BRAKING → LATCHED → PX4 Position | 자동 + QGC 모드 확인 |
+| `supervisor_kill` (따로 실행) | 1초 후 PX4 Position | QGC 모드 확인 + ULog |
+| `supervisor_freeze` (따로 실행) | 1초 후 PX4 Position, 재개 후에도 명령 없음 | QGC 모드 확인 + ULog |
 
 `gps_loss`, `rc_loss`, `kill_switch`는 SITL에서만 자동으로 시험해요. RC 상실과 킬스위치는 실내 4단계에서 수동으로 확인했어요.
 
 추가로 수동으로 시험해요 (낮은 고도, 조종자 대기).
 
-- [ ] TELEM2 케이블 분리 → PX4 Hold
-- [ ] Jetson 전원 분리 → PX4 Hold, Pixhawk는 계속 동작
+- [ ] TELEM2 케이블 분리 → PX4 Position
+- [ ] Jetson 전원 분리 → PX4 Position, Pixhawk는 계속 동작
 - [ ] 텔레메트리 비상 정지(QGC)가 비행 중에도 들어가는지는 **실제로 누르지 말고** 링크 상태(RSSI, 지연)만 기록
 - [ ] 배터리 경고: 실제 저전압까지 날지 말고, `BAT_LOW_THR` 동작은 비행 기록으로 확인
 - [ ] 모든 결과를 블랙박스와 ULog로 정리 → 최종 발표 자료

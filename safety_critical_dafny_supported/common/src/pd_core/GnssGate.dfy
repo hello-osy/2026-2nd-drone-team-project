@@ -78,6 +78,30 @@ module GnssGate {
     ensures GoodFix(g, G)
   {}
 
+  // ... and the other way round: every good fix is accepted. Without this a GnssOk that always
+  // said "no" would pass (it would only ground the aircraft for ever).
+  lemma GoodIsOk(g: Gnss, G: GnssLimits)
+    requires GoodFix(g, G) && g.hAcc >= 0 && g.vAcc >= 0
+    ensures GnssOk(g, G)
+  {}
+
+  lemma NoFixIsBad(G: GnssLimits)
+    requires GnssValid(G)
+    ensures !GnssOk(NoFix(), G)
+  {}
+
+  predicate GnssBroken(G: GnssLimits, p: GnssProblem) {
+    match p
+      case FixTypeRange => !(3 <= G.minFixType <= 6)
+      case TooFewSatellites => G.minSv < 4
+      case AccuracyNotPositive => G.maxHAcc <= 0 || G.maxVAcc <= 0
+      case AgeNotPositive => G.maxAge <= 0
+  }
+
+  lemma GnssProblemsExact(G: GnssLimits, q: GnssProblem)
+    ensures q in GnssProblems(G) <==> GnssBroken(G, q)
+  {}
+
   function Gated(v: Vehicle, g: Gnss, G: GnssLimits): Vehicle {
     if G.required then v.(homeKnown := v.homeKnown && GnssOk(g, G)) else v
   }
@@ -91,8 +115,7 @@ module GnssGate {
   // ---------------------------------------------------------------- proofs
   lemma GatedOnlyWeakens(v: Vehicle, g: Gnss, G: GnssLimits, L: Limits)
     ensures var w := Gated(v, g, G);
-      && w.posN == v.posN && w.posE == v.posE && w.alt == v.alt
-      && w.heartbeatAge == v.heartbeatAge && w.offboard == v.offboard && w.armed == v.armed
+      && w == v.(homeKnown := w.homeKnown) && (w.homeKnown ==> v.homeKnown)   // nothing else changes
       && (TelemetryValid(w, L) ==> TelemetryValid(v, L))
       && (ActiveHealthy(w, L) ==> ActiveHealthy(v, L))
   {}
@@ -137,6 +160,21 @@ module GnssGate {
   {
     StepGProps(s, now, v, NoFix(), req, L, G);
   }
+
+  // The gate is transparent for a good fix: it never blocks or changes a healthy flight.
+  lemma GoodFixIsStep(s: State, now: int, v: Vehicle, g: Gnss, req: Option<Request>, L: Limits, G: GnssLimits)
+    requires Valid(L) && GnssOk(g, G)
+    ensures StepG(s, now, v, g, req, L, G) == Step(s, now, v, req, L)
+  {
+    assert Gated(v, g, G) == v;
+  }
+
+  // A bad fix makes the vehicle not healthy, so every row of the outcome table that needs
+  // Healthy (ready, engage, forward) is out of reach.
+  lemma BadFixNotHealthy(v: Vehicle, g: Gnss, G: GnssLimits, L: Limits)
+    requires G.required && !GnssOk(g, G)
+    ensures !Healthy(Gated(v, g, G), L)
+  {}
 
   lemma NotRequiredIsStep(s: State, now: int, v: Vehicle, g: Gnss, req: Option<Request>, L: Limits, G: GnssLimits)
     requires Valid(L) && !G.required

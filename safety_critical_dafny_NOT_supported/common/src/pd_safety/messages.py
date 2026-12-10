@@ -37,6 +37,12 @@ class Vehicle:
     gps_v_acc: float = math.inf       # m
     gps_age: float = math.inf         # s since the last GPS_RAW_INT
     rc_ok: Optional[bool] = None
+    # Pilot sticks as PX4 sees them (MANUAL_CONTROL from the autopilot: RC or joystick, whichever
+    # PX4 selected). stick_z: throttle, -1 down .. +1 up, 0 centre. stick_move: largest
+    # roll / pitch / yaw deflection, 0 .. 1.
+    stick_z: float = 0.0
+    stick_move: float = 0.0
+    stick_age: float = math.inf       # s since the last MANUAL_CONTROL
 
     def summary(self):
         out = {}

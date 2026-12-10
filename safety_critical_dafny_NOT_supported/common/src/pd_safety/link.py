@@ -15,6 +15,7 @@ from pymavlink import mavutil
 
 assert mavutil.mavlink.WIRE_PROTOCOL_VERSION == '2.0', 'import pd_safety before pymavlink (MAVLink 2)'
 
+from pd_safety.flow_ev import GyroHistory
 from pd_safety.messages import Vehicle
 from pd_safety.px4 import MODES, decode_mode
 
@@ -23,13 +24,14 @@ m = mavutil.mavlink
 # message id -> rate Hz requested from PX4
 STREAMS = {
     m.MAVLINK_MSG_ID_LOCAL_POSITION_NED: 30,
-    m.MAVLINK_MSG_ID_ATTITUDE: 30,
+    m.MAVLINK_MSG_ID_ATTITUDE: 50,          # rates also feed the flow gyro compensation (flow_ev)
     m.MAVLINK_MSG_ID_EXTENDED_SYS_STATE: 5,
     m.MAVLINK_MSG_ID_HOME_POSITION: 1,
     m.MAVLINK_MSG_ID_SYS_STATUS: 2,
     m.MAVLINK_MSG_ID_BATTERY_STATUS: 2,
     m.MAVLINK_MSG_ID_GPS_RAW_INT: 2,
     m.MAVLINK_MSG_ID_RC_CHANNELS: 2,
+    m.MAVLINK_MSG_ID_MANUAL_CONTROL: 10,    # pilot sticks as PX4 uses them (altitude nudge, take-over)
 }
 VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMASK_Y_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_Z_IGNORE | m.POSITION_TARGET_TYPEMASK_AX_IGNORE
@@ -59,12 +61,14 @@ class Link:
         self.local = (0.0,) * 6
         self.home = None                    # local NED x, y, z of home
         self.yaw = 0.0
+        self.gyro = GyroHistory()           # roll/pitch rates, for flow -> EV velocity
         self.battery_pct = None
         self.battery_t = None               # monotonic time of the last battery report
         self.battery_warn = False
         self.gps = (0, 0)
         self.gps_acc = (math.inf, math.inf)  # h_acc, v_acc in m (inf = unknown)
         self.rc_ok = None
+        self.sticks = (0.0, 0.0)            # throttle -1..1 (0 centre), max |roll, pitch, yaw| 0..1
         self.params = {}
         self.param_types = {}
         self.acks = {}
@@ -105,6 +109,7 @@ class Link:
             self.local = (msg.x, msg.y, msg.z, msg.vx, msg.vy, msg.vz)
         elif t == 'ATTITUDE':
             self.yaw = msg.yaw
+            self.gyro.add(now, msg.time_boot_ms, msg.rollspeed, msg.pitchspeed)
         elif t == 'HOME_POSITION':
             self.home = (msg.x, msg.y, msg.z)
         elif t == 'EXTENDED_SYS_STATE':
@@ -125,6 +130,14 @@ class Link:
             # h_acc / v_acc: MAVLink 2 extensions in mm, 0 = not provided -> unknown
             h, v = getattr(msg, 'h_acc', 0), getattr(msg, 'v_acc', 0)
             self.gps_acc = (h / 1000.0 if h > 0 else math.inf, v / 1000.0 if v > 0 else math.inf)
+        elif t == 'MANUAL_CONTROL':
+            # Only PX4's own report counts (its selected, calibrated stick source): a ground
+            # station's MANUAL_CONTROL forwarded to us has another system id and was dropped above;
+            # another component of this system is dropped here.
+            if msg.get_srcComponent() != m.MAV_COMP_ID_AUTOPILOT1:
+                return
+            # PX4: x pitch, y roll, r yaw in -1000..1000; z throttle 0..1000 (500 = centre)
+            self.sticks = ((msg.z - 500) / 500.0, max(abs(msg.x), abs(msg.y), abs(msg.r)) / 1000.0)
         elif t == 'STATUSTEXT':
             self.texts.append(f'[sev{msg.severity}] {msg.text}')
         elif t == 'PARAM_VALUE':
@@ -163,7 +176,9 @@ class Link:
             battery_age=now - self.battery_t if self.battery_t is not None else math.inf,
             battery_warn=self.battery_warn, gps_fix=self.gps[0], satellites=self.gps[1],
             gps_h_acc=self.gps_acc[0], gps_v_acc=self.gps_acc[1],
-            gps_age=now - self.seen.get('GPS_RAW_INT', -math.inf), rc_ok=self.rc_ok)
+            gps_age=now - self.seen.get('GPS_RAW_INT', -math.inf), rc_ok=self.rc_ok,
+            stick_z=self.sticks[0], stick_move=self.sticks[1],
+            stick_age=now - self.seen.get('MANUAL_CONTROL', -math.inf))
 
     def drain_texts(self):
         out = list(self.texts)
@@ -192,6 +207,39 @@ class Link:
         self.mav.set_position_target_local_ned_send(
             self._boot_ms(), self.target_system, self.target_component,
             m.MAV_FRAME_LOCAL_NED, VELOCITY_ONLY, 0, 0, 0, vn, ve, vd, 0, 0, 0, yaw, 0)
+
+    def send_statustext(self, text, severity):
+        """One line for the pilot's ground station (QGC shows it; warnings are also spoken).
+        PX4 only passes it on to the telemetry radio when MAV_1_FORWARD is 1 on our port;
+        otherwise it just ends up in PX4's log. ASCII, at most 50 characters."""
+        data = text.encode('ascii', 'replace')[:50]
+        self.mav.statustext_send(int(severity), data)
+
+    def send_optical_flow(self, dt_us, x, y, quality):
+        """Down-camera flow as OPTICAL_FLOW_RAD (a sensor reading, not a setpoint). No gyro
+        (NaN: PX4 uses its own IMU) and no distance (-1: PX4 uses its height estimate or a
+        rangefinder). Only used by EKF2 when EKF2_OF_CTRL is 1; otherwise PX4 just logs it."""
+        nan = float('nan')
+        self.mav.optical_flow_rad_send(
+            int(time.monotonic() * 1e6), 0, int(dt_us), float(x), float(y), nan, nan, nan,
+            0, int(quality), 0, -1.0)
+
+    def send_vision_velocity_body(self, v_forward, v_right, sd, quality):
+        """Horizontal velocity in the body frame (FRD) as ODOMETRY for EKF2 external vision
+        (EKF2_EV_CTRL 4: velocity only). Position and attitude are NaN, so PX4 skips them.
+        PX4 needs all three velocity components finite: vz is sent as 0 with a 5 m/s standard
+        deviation, so it carries almost no weight. No TIMESYNC: PX4 stamps it on arrival and
+        EKF2_EV_DELAY covers the camera-to-PX4 latency."""
+        nan = float('nan')
+        var = float(sd) ** 2
+        cov = [nan] * 21
+        cov[0:6] = [var, 0.0, 0.0, 0.0, 0.0, 0.0]          # row x
+        cov[6:11] = [var, 0.0, 0.0, 0.0, 0.0]              # row y
+        cov[11] = 25.0                                     # z: 5 m/s sd, about no weight
+        self.mav.odometry_send(
+            int(time.monotonic() * 1e6), m.MAV_FRAME_LOCAL_FRD, m.MAV_FRAME_BODY_FRD,
+            nan, nan, nan, [nan] * 4, float(v_forward), float(v_right), 0.0, nan, nan, nan,
+            [nan] * 21, cov, 0, m.MAV_ESTIMATOR_TYPE_VISION, int(quality))
 
     # ---- simulation pilot only (sim_pilot.py / fault_inject.py) ---------------------
     def set_mode(self, name):

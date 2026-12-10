@@ -79,6 +79,13 @@ class default__:
         return default__.SqrtSearch(n, 0, (n) + (1))
 
     @staticmethod
+    def DivTrunc(n, d):
+        if (n) >= (0):
+            return _dafny.euclidian_division(n, d)
+        elif True:
+            return (0) - (_dafny.euclidian_division((0) - (n), d))
+
+    @staticmethod
     def Shrink(x):
         if (x) >= (0):
             return _dafny.euclidian_division((x) * (15), 16)

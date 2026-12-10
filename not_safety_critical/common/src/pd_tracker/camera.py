@@ -77,6 +77,8 @@ def device_holders(path):
         target = os.path.realpath(path)
     except OSError:
         return []
+    if not os.path.isdir('/proc'):
+        return []                             # not Linux (e.g. macOS dev machine): unknown
     me, out = os.getpid(), []
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit() or int(proc.name) == me:

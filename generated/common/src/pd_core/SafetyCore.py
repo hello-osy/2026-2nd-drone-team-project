@@ -18,7 +18,7 @@ class default__:
 
     @staticmethod
     def Init():
-        return State_State(Phase_Disarmed(), Reason_Start(), 0, 0, 0, 0, False, 0, 0)
+        return State_State(Phase_Disarmed(), Reason_Start(), 0, 0, 0, 0, False, 0, 0, 0)
 
     @staticmethod
     def LinkFresh(v, L):
@@ -41,6 +41,14 @@ class default__:
         return (not((v).batteryWarn)) and ((((v).batteryPct) >= ((L).minBatteryPct) if ((0) <= ((v).batteryPct)) and (((0) <= ((v).batteryAge)) and (((v).batteryAge) <= ((L).batteryTimeout))) else not((L).requireBattery)))
 
     @staticmethod
+    def StickFresh(v, L):
+        return ((0) <= ((v).stickAge)) and (((v).stickAge) <= ((L).telemetryTimeout))
+
+    @staticmethod
+    def Steering(v, L):
+        return (((L).requireSticks) and (default__.StickFresh(v, L))) and (((v).stickMove) > (default__.STICK__TAKEOVER))
+
+    @staticmethod
     def Health(v, L):
         if not(default__.TelemetryValid(v, L)):
             return Option_Some(HealthProblem_PosInvalid())
@@ -52,8 +60,22 @@ class default__:
             return Option_Some(HealthProblem_OutsideFence())
         elif not(((((L).altMin) - ((L).altMargin)) <= ((v).alt)) and (((v).alt) <= (((L).altMax) + ((L).altMargin)))):
             return Option_Some(HealthProblem_AltitudeOutOfBand())
+        elif ((L).requireSticks) and (not(default__.StickFresh(v, L))):
+            return Option_Some(HealthProblem_StickStale())
         elif True:
             return Option_None()
+
+    @staticmethod
+    def Healthy(v, L):
+        def iife0_(_pat_let0_0):
+            def iife1_(d_0_dt__update__tmp_h0_):
+                def iife2_(_pat_let1_0):
+                    def iife3_(d_1_dt__update_hoffboard_h0_):
+                        return Vehicle_Vehicle((d_0_dt__update__tmp_h0_).heartbeatAge, (d_0_dt__update__tmp_h0_).posAge, (d_0_dt__update__tmp_h0_).homeKnown, (d_0_dt__update__tmp_h0_).armed, (d_0_dt__update__tmp_h0_).inAir, d_1_dt__update_hoffboard_h0_, (d_0_dt__update__tmp_h0_).posN, (d_0_dt__update__tmp_h0_).posE, (d_0_dt__update__tmp_h0_).alt, (d_0_dt__update__tmp_h0_).velN, (d_0_dt__update__tmp_h0_).velE, (d_0_dt__update__tmp_h0_).yaw, (d_0_dt__update__tmp_h0_).batteryPct, (d_0_dt__update__tmp_h0_).batteryAge, (d_0_dt__update__tmp_h0_).batteryWarn, (d_0_dt__update__tmp_h0_).stickZ, (d_0_dt__update__tmp_h0_).stickMove, (d_0_dt__update__tmp_h0_).stickAge)
+                    return iife3_(_pat_let1_0)
+                return iife2_(True)
+            return iife1_(_pat_let0_0)
+        return default__.ActiveHealthy(iife0_(v), L)
 
     @staticmethod
     def AxisFenceOk(pos, vel, lo, hi, m, a):
@@ -77,7 +99,7 @@ class default__:
 
     @staticmethod
     def ActiveHealthy(v, L):
-        return ((((((((v).offboard) and (default__.TelemetryValid(v, L))) and ((v).inAir)) and (not((v).batteryWarn))) and ((((v).batteryPct) >= ((L).minBatteryPct) if ((0) <= ((v).batteryPct)) and (((0) <= ((v).batteryAge)) and (((v).batteryAge) <= ((L).batteryTimeout))) else not((L).requireBattery)))) and ((((L).fenceNLo) <= ((v).posN)) and (((v).posN) <= ((L).fenceNHi)))) and ((((L).fenceELo) <= ((v).posE)) and (((v).posE) <= ((L).fenceEHi)))) and (((((L).altMin) - ((L).altMargin)) <= ((v).alt)) and (((v).alt) <= (((L).altMax) + ((L).altMargin))))
+        return (((((((((v).offboard) and (default__.TelemetryValid(v, L))) and ((v).inAir)) and (not((v).batteryWarn))) and ((((v).batteryPct) >= ((L).minBatteryPct) if ((0) <= ((v).batteryPct)) and (((0) <= ((v).batteryAge)) and (((v).batteryAge) <= ((L).batteryTimeout))) else not((L).requireBattery)))) and ((((L).fenceNLo) <= ((v).posN)) and (((v).posN) <= ((L).fenceNHi)))) and ((((L).fenceELo) <= ((v).posE)) and (((v).posE) <= ((L).fenceEHi)))) and (((((L).altMin) - ((L).altMargin)) <= ((v).alt)) and (((v).alt) <= (((L).altMax) + ((L).altMargin))))) and (not ((L).requireSticks) or (((0) <= ((v).stickAge)) and (((v).stickAge) <= ((L).telemetryTimeout))))
 
     @staticmethod
     def SafeOut(o, v, L):
@@ -89,7 +111,7 @@ class default__:
             source0_ = p
             if True:
                 if source0_.is_Disarmed:
-                    return True
+                    return ((q) == (Phase_Standby())) or ((q) == (Phase_Latched()))
             if True:
                 if source0_.is_Standby:
                     return True
@@ -122,42 +144,72 @@ class default__:
             return 0
 
     @staticmethod
-    def AltTarget(r, L):
-        return MathUtil.default__.Clamp((((r).alt).value if ((r).alt).is_Some else (L).altTarget), (L).altMin, (L).altMax)
+    def AltTarget(r, lock, L):
+        return MathUtil.default__.Clamp((((r).alt).value if ((r).alt).is_Some else lock), (L).altMin, (L).altMax)
+
+    @staticmethod
+    def PilotClimb(v, L):
+        if (not((L).requireSticks)) or (not(default__.StickFresh(v, L))):
+            return 0
+        elif True:
+            d_0_z_ = MathUtil.default__.Clamp((v).stickZ, -1000, 1000)
+            if (d_0_z_) > (default__.STICK__DEAD):
+                return _dafny.euclidian_division(((d_0_z_) - (default__.STICK__DEAD)) * ((L).maxZSpeed), (1000) - (default__.STICK__DEAD))
+            elif (d_0_z_) < ((0) - (default__.STICK__DEAD)):
+                return (0) - (_dafny.euclidian_division((((0) - (d_0_z_)) - (default__.STICK__DEAD)) * ((L).maxZSpeed), (1000) - (default__.STICK__DEAD)))
+            elif True:
+                return 0
+
+    @staticmethod
+    def LockStep(s, now, v, L):
+        d_0_dt_ = (MathUtil.default__.Clamp((now) - ((s).lastT), 0, 200) if (s).hasLast else 0)
+        return MathUtil.default__.Clamp(((s).altLock) + (MathUtil.default__.DivTrunc((default__.PilotClimb(v, L)) * (d_0_dt_), 1000)), (L).altMin, (L).altMax)
+
+    @staticmethod
+    def AccelStep(s, now, L):
+        d_0_dt_ = (MathUtil.default__.Clamp((now) - ((s).lastT), 0, 200) if (s).hasLast else (L).periodMs)
+        return _dafny.euclidian_division(((L).maxXyAccel) * (d_0_dt_), 1000)
 
     @staticmethod
     def ComputeCmd(s, now, v, r, L, yaw):
         d_0_t_ = MathUtil.default__.LimitNorm((r).vn, (r).ve, (L).maxXySpeed)
-        d_1_dt_ = (MathUtil.default__.Clamp((now) - ((s).lastT), 0, 200) if (s).hasLast else (L).periodMs)
-        d_2_dv_ = _dafny.euclidian_division(((L).maxXyAccel) * (d_1_dt_), 1000)
-        d_3_an_ = (MathUtil.default__.Clamp((d_0_t_)[0], ((s).lastVn) - (d_2_dv_), ((s).lastVn) + (d_2_dv_)) if (s).hasLast else (d_0_t_)[0])
-        d_4_ae_ = (MathUtil.default__.Clamp((d_0_t_)[1], ((s).lastVe) - (d_2_dv_), ((s).lastVe) + (d_2_dv_)) if (s).hasLast else (d_0_t_)[1])
-        d_5_fn_ = default__.FenceAxis((v).posN, d_3_an_, (L).fenceNLo, (L).fenceNHi, (L).fenceMargin, (L).maxXyAccel)
-        d_6_fe_ = default__.FenceAxis((v).posE, d_4_ae_, (L).fenceELo, (L).fenceEHi, (L).fenceMargin, (L).maxXyAccel)
-        d_7_c_ = MathUtil.default__.LimitNorm(d_5_fn_, d_6_fe_, (L).maxXySpeed)
-        d_8_vd_ = MathUtil.default__.Clamp(_dafny.euclidian_division(((L).altKpMilli) * (((v).alt) - (default__.AltTarget(r, L))), 1000), (0) - ((L).maxZSpeed), (L).maxZSpeed)
-        return Command_Command((d_7_c_)[0], (d_7_c_)[1], d_8_vd_, yaw)
+        d_1_dv_ = default__.AccelStep(s, now, L)
+        d_2_an_ = (MathUtil.default__.Clamp((d_0_t_)[0], ((s).lastVn) - (d_1_dv_), ((s).lastVn) + (d_1_dv_)) if (s).hasLast else (d_0_t_)[0])
+        d_3_ae_ = (MathUtil.default__.Clamp((d_0_t_)[1], ((s).lastVe) - (d_1_dv_), ((s).lastVe) + (d_1_dv_)) if (s).hasLast else (d_0_t_)[1])
+        d_4_fn_ = default__.FenceAxis((v).posN, d_2_an_, (L).fenceNLo, (L).fenceNHi, (L).fenceMargin, (L).maxXyAccel)
+        d_5_fe_ = default__.FenceAxis((v).posE, d_3_ae_, (L).fenceELo, (L).fenceEHi, (L).fenceMargin, (L).maxXyAccel)
+        d_6_c_ = MathUtil.default__.LimitNorm(d_4_fn_, d_5_fe_, (L).maxXySpeed)
+        d_7_vd_ = MathUtil.default__.Clamp(_dafny.euclidian_division(((L).altKpMilli) * (((v).alt) - (default__.AltTarget(r, (s).altLock, L))), 1000), (0) - ((L).maxZSpeed), (L).maxZSpeed)
+        return Command_Command((d_6_c_)[0], (d_6_c_)[1], d_7_vd_, yaw)
+
+    @staticmethod
+    def BrakeWindow(s, now, L):
+        return ((((s).brakeUntil) - ((L).brakeTime)) <= (now)) and ((now) < ((s).brakeUntil))
+
+    @staticmethod
+    def ReengageDue(s, now, v, L):
+        return (((L).allowReengage) and (not((v).offboard))) and (((now) - ((s).latchedAt)) >= ((L).reengageDelay))
 
     @staticmethod
     def Latch(s, now, why):
         pat_let_tv0_ = now
         pat_let_tv1_ = why
-        def iife0_(_pat_let0_0):
+        def iife0_(_pat_let2_0):
             def iife1_(d_1_dt__update__tmp_h0_):
-                def iife2_(_pat_let1_0):
+                def iife2_(_pat_let3_0):
                     def iife3_(d_2_dt__update_hlatchedAt_h0_):
-                        def iife4_(_pat_let2_0):
+                        def iife4_(_pat_let4_0):
                             def iife5_(d_3_dt__update_hreason_h0_):
-                                def iife6_(_pat_let3_0):
+                                def iife6_(_pat_let5_0):
                                     def iife7_(d_4_dt__update_hphase_h0_):
-                                        return State_State(d_4_dt__update_hphase_h0_, d_3_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, (d_1_dt__update__tmp_h0_).brakeUntil, d_2_dt__update_hlatchedAt_h0_)
-                                    return iife7_(_pat_let3_0)
+                                        return State_State(d_4_dt__update_hphase_h0_, d_3_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, (d_1_dt__update__tmp_h0_).brakeUntil, d_2_dt__update_hlatchedAt_h0_, (d_1_dt__update__tmp_h0_).altLock)
+                                    return iife7_(_pat_let5_0)
                                 return iife6_(Phase_Latched())
-                            return iife5_(_pat_let2_0)
+                            return iife5_(_pat_let4_0)
                         return iife4_(pat_let_tv1_)
-                    return iife3_(_pat_let1_0)
+                    return iife3_(_pat_let3_0)
                 return iife2_(pat_let_tv0_)
-            return iife1_(_pat_let0_0)
+            return iife1_(_pat_let2_0)
         d_0_s2_ = iife0_(s)
         return (d_0_s2_, Out_Out(Phase_Latched(), Option_None(), why, Option_None()))
 
@@ -165,7 +217,7 @@ class default__:
     def StepBraking(s, now, v, L):
         if not((v).offboard):
             return default__.Latch(s, now, Reason_ModeChanged())
-        elif (now) >= ((s).brakeUntil):
+        elif not(default__.BrakeWindow(s, now, L)):
             return default__.Latch(s, now, Reason_BrakeDone())
         elif True:
             return (s, Out_Out(Phase_Braking(), Option_Some(Command_Command(0, 0, 0, (s).yawLock)), (s).reason, Option_None()))
@@ -176,141 +228,142 @@ class default__:
         pat_let_tv1_ = L
         pat_let_tv2_ = now
         pat_let_tv3_ = L
-        pat_let_tv4_ = now
+        pat_let_tv4_ = s
+        pat_let_tv5_ = now
+        pat_let_tv6_ = v
+        pat_let_tv7_ = L
+        pat_let_tv8_ = now
         if not((v).offboard):
             return default__.Latch(s, now, Reason_ModeChanged())
+        elif default__.Steering(v, L):
+            return default__.Latch(s, now, Reason_PilotSticks())
         elif True:
             d_0_prob_ = default__.Health(v, L)
             if (d_0_prob_).is_Some:
-                def iife0_(_pat_let4_0):
+                def iife0_(_pat_let6_0):
                     def iife1_(d_1_dt__update__tmp_h0_):
-                        def iife2_(_pat_let5_0):
+                        def iife2_(_pat_let7_0):
                             def iife3_(d_2_dt__update_hbrakeUntil_h0_):
-                                def iife4_(_pat_let6_0):
+                                def iife4_(_pat_let8_0):
                                     def iife5_(d_3_dt__update_hreason_h0_):
-                                        def iife6_(_pat_let7_0):
+                                        def iife6_(_pat_let9_0):
                                             def iife7_(d_4_dt__update_hphase_h0_):
-                                                return State_State(d_4_dt__update_hphase_h0_, d_3_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, d_2_dt__update_hbrakeUntil_h0_, (d_1_dt__update__tmp_h0_).latchedAt)
-                                            return iife7_(_pat_let7_0)
+                                                return State_State(d_4_dt__update_hphase_h0_, d_3_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, d_2_dt__update_hbrakeUntil_h0_, (d_1_dt__update__tmp_h0_).latchedAt, (d_1_dt__update__tmp_h0_).altLock)
+                                            return iife7_(_pat_let9_0)
                                         return iife6_(Phase_Braking())
-                                    return iife5_(_pat_let6_0)
+                                    return iife5_(_pat_let8_0)
                                 return iife4_(Reason_Fault((d_0_prob_).value))
-                            return iife3_(_pat_let5_0)
+                            return iife3_(_pat_let7_0)
                         return iife2_((pat_let_tv0_) + ((pat_let_tv1_).brakeTime))
-                    return iife1_(_pat_let4_0)
+                    return iife1_(_pat_let6_0)
                 return default__.StepBraking(iife0_(s), now, v, L)
             elif ((req).is_None) or (not(default__.Fresh((req).value, now, L))):
-                def iife8_(_pat_let8_0):
+                def iife8_(_pat_let10_0):
                     def iife9_(d_5_dt__update__tmp_h1_):
-                        def iife10_(_pat_let9_0):
+                        def iife10_(_pat_let11_0):
                             def iife11_(d_6_dt__update_hbrakeUntil_h1_):
-                                def iife12_(_pat_let10_0):
+                                def iife12_(_pat_let12_0):
                                     def iife13_(d_7_dt__update_hreason_h1_):
-                                        def iife14_(_pat_let11_0):
+                                        def iife14_(_pat_let13_0):
                                             def iife15_(d_8_dt__update_hphase_h1_):
-                                                return State_State(d_8_dt__update_hphase_h1_, d_7_dt__update_hreason_h1_, (d_5_dt__update__tmp_h1_).yawLock, (d_5_dt__update__tmp_h1_).lastVn, (d_5_dt__update__tmp_h1_).lastVe, (d_5_dt__update__tmp_h1_).lastT, (d_5_dt__update__tmp_h1_).hasLast, d_6_dt__update_hbrakeUntil_h1_, (d_5_dt__update__tmp_h1_).latchedAt)
-                                            return iife15_(_pat_let11_0)
+                                                return State_State(d_8_dt__update_hphase_h1_, d_7_dt__update_hreason_h1_, (d_5_dt__update__tmp_h1_).yawLock, (d_5_dt__update__tmp_h1_).lastVn, (d_5_dt__update__tmp_h1_).lastVe, (d_5_dt__update__tmp_h1_).lastT, (d_5_dt__update__tmp_h1_).hasLast, d_6_dt__update_hbrakeUntil_h1_, (d_5_dt__update__tmp_h1_).latchedAt, (d_5_dt__update__tmp_h1_).altLock)
+                                            return iife15_(_pat_let13_0)
                                         return iife14_(Phase_Braking())
-                                    return iife13_(_pat_let10_0)
+                                    return iife13_(_pat_let12_0)
                                 return iife12_(Reason_RequestStale())
-                            return iife11_(_pat_let9_0)
+                            return iife11_(_pat_let11_0)
                         return iife10_((pat_let_tv2_) + ((pat_let_tv3_).brakeTime))
-                    return iife9_(_pat_let8_0)
+                    return iife9_(_pat_let10_0)
                 return default__.StepBraking(iife8_(s), now, v, L)
             elif True:
-                d_9_c_ = default__.ComputeCmd(s, now, v, (req).value, L, (s).yawLock)
-                def iife16_(_pat_let12_0):
-                    def iife17_(d_11_dt__update__tmp_h2_):
-                        def iife18_(_pat_let13_0):
-                            def iife19_(d_12_dt__update_hhasLast_h0_):
-                                def iife20_(_pat_let14_0):
-                                    def iife21_(d_13_dt__update_hlastT_h0_):
-                                        def iife22_(_pat_let15_0):
-                                            def iife23_(d_14_dt__update_hlastVe_h0_):
-                                                def iife24_(_pat_let16_0):
-                                                    def iife25_(d_15_dt__update_hlastVn_h0_):
-                                                        def iife26_(_pat_let17_0):
-                                                            def iife27_(d_16_dt__update_hreason_h2_):
-                                                                return State_State((d_11_dt__update__tmp_h2_).phase, d_16_dt__update_hreason_h2_, (d_11_dt__update__tmp_h2_).yawLock, d_15_dt__update_hlastVn_h0_, d_14_dt__update_hlastVe_h0_, d_13_dt__update_hlastT_h0_, d_12_dt__update_hhasLast_h0_, (d_11_dt__update__tmp_h2_).brakeUntil, (d_11_dt__update__tmp_h2_).latchedAt)
-                                                            return iife27_(_pat_let17_0)
-                                                        return iife26_(Reason_Forwarding())
-                                                    return iife25_(_pat_let16_0)
-                                                return iife24_((d_9_c_).vn)
-                                            return iife23_(_pat_let15_0)
-                                        return iife22_((d_9_c_).ve)
-                                    return iife21_(_pat_let14_0)
-                                return iife20_(pat_let_tv4_)
-                            return iife19_(_pat_let13_0)
-                        return iife18_(True)
-                    return iife17_(_pat_let12_0)
-                d_10_s2_ = iife16_(s)
-                return (d_10_s2_, Out_Out(Phase_Active(), Option_Some(d_9_c_), Reason_Forwarding(), Option_None()))
+                def iife16_(_pat_let14_0):
+                    def iife17_(d_10_dt__update__tmp_h2_):
+                        def iife18_(_pat_let15_0):
+                            def iife19_(d_11_dt__update_haltLock_h0_):
+                                return State_State((d_10_dt__update__tmp_h2_).phase, (d_10_dt__update__tmp_h2_).reason, (d_10_dt__update__tmp_h2_).yawLock, (d_10_dt__update__tmp_h2_).lastVn, (d_10_dt__update__tmp_h2_).lastVe, (d_10_dt__update__tmp_h2_).lastT, (d_10_dt__update__tmp_h2_).hasLast, (d_10_dt__update__tmp_h2_).brakeUntil, (d_10_dt__update__tmp_h2_).latchedAt, d_11_dt__update_haltLock_h0_)
+                            return iife19_(_pat_let15_0)
+                        return iife18_(default__.LockStep(pat_let_tv4_, pat_let_tv5_, pat_let_tv6_, pat_let_tv7_))
+                    return iife17_(_pat_let14_0)
+                d_9_s1_ = iife16_(s)
+                d_12_c_ = default__.ComputeCmd(d_9_s1_, now, v, (req).value, L, (s).yawLock)
+                def iife20_(_pat_let16_0):
+                    def iife21_(d_14_dt__update__tmp_h3_):
+                        def iife22_(_pat_let17_0):
+                            def iife23_(d_15_dt__update_hhasLast_h0_):
+                                def iife24_(_pat_let18_0):
+                                    def iife25_(d_16_dt__update_hlastT_h0_):
+                                        def iife26_(_pat_let19_0):
+                                            def iife27_(d_17_dt__update_hlastVe_h0_):
+                                                def iife28_(_pat_let20_0):
+                                                    def iife29_(d_18_dt__update_hlastVn_h0_):
+                                                        def iife30_(_pat_let21_0):
+                                                            def iife31_(d_19_dt__update_hreason_h2_):
+                                                                return State_State((d_14_dt__update__tmp_h3_).phase, d_19_dt__update_hreason_h2_, (d_14_dt__update__tmp_h3_).yawLock, d_18_dt__update_hlastVn_h0_, d_17_dt__update_hlastVe_h0_, d_16_dt__update_hlastT_h0_, d_15_dt__update_hhasLast_h0_, (d_14_dt__update__tmp_h3_).brakeUntil, (d_14_dt__update__tmp_h3_).latchedAt, (d_14_dt__update__tmp_h3_).altLock)
+                                                            return iife31_(_pat_let21_0)
+                                                        return iife30_(Reason_Forwarding())
+                                                    return iife29_(_pat_let20_0)
+                                                return iife28_((d_12_c_).vn)
+                                            return iife27_(_pat_let19_0)
+                                        return iife26_((d_12_c_).ve)
+                                    return iife25_(_pat_let18_0)
+                                return iife24_(pat_let_tv8_)
+                            return iife23_(_pat_let17_0)
+                        return iife22_(True)
+                    return iife21_(_pat_let16_0)
+                d_13_s2_ = iife20_(d_9_s1_)
+                return (d_13_s2_, Out_Out(Phase_Active(), Option_Some(d_12_c_), Reason_Forwarding(), Option_None()))
+
+    @staticmethod
+    def Engaged(s, now, v, L):
+        d_0_dt__update__tmp_h0_ = s
+        d_1_dt__update_haltLock_h0_ = MathUtil.default__.Clamp((v).alt, (L).altMin, (L).altMax)
+        d_2_dt__update_hhasLast_h0_ = True
+        d_3_dt__update_hlastT_h0_ = now
+        d_4_dt__update_hlastVe_h0_ = (v).velE
+        d_5_dt__update_hlastVn_h0_ = (v).velN
+        d_6_dt__update_hyawLock_h0_ = (v).yaw
+        d_7_dt__update_hreason_h0_ = Reason_PilotEngaged()
+        d_8_dt__update_hphase_h0_ = Phase_Active()
+        return State_State(d_8_dt__update_hphase_h0_, d_7_dt__update_hreason_h0_, d_6_dt__update_hyawLock_h0_, d_5_dt__update_hlastVn_h0_, d_4_dt__update_hlastVe_h0_, d_3_dt__update_hlastT_h0_, d_2_dt__update_hhasLast_h0_, (d_0_dt__update__tmp_h0_).brakeUntil, (d_0_dt__update__tmp_h0_).latchedAt, d_1_dt__update_haltLock_h0_)
+
+    @staticmethod
+    def ShadowState(s, v, L):
+        d_0_dt__update__tmp_h0_ = s
+        d_1_dt__update_haltLock_h0_ = MathUtil.default__.Clamp((v).alt, (L).altMin, (L).altMax)
+        d_2_dt__update_hhasLast_h0_ = False
+        return State_State((d_0_dt__update__tmp_h0_).phase, (d_0_dt__update__tmp_h0_).reason, (d_0_dt__update__tmp_h0_).yawLock, (d_0_dt__update__tmp_h0_).lastVn, (d_0_dt__update__tmp_h0_).lastVe, (d_0_dt__update__tmp_h0_).lastT, d_2_dt__update_hhasLast_h0_, (d_0_dt__update__tmp_h0_).brakeUntil, (d_0_dt__update__tmp_h0_).latchedAt, d_1_dt__update_haltLock_h0_)
 
     @staticmethod
     def StepStandby(s, now, v, req, L):
-        pat_let_tv0_ = now
-        pat_let_tv1_ = v
-        pat_let_tv2_ = v
-        pat_let_tv3_ = v
         d_0_prob_ = default__.Health(v, L)
         if not((v).offboard):
             if (d_0_prob_).is_Some:
-                def iife0_(_pat_let18_0):
+                def iife0_(_pat_let22_0):
                     def iife1_(d_1_dt__update__tmp_h0_):
-                        def iife2_(_pat_let19_0):
+                        def iife2_(_pat_let23_0):
                             def iife3_(d_2_dt__update_hreason_h0_):
-                                return State_State((d_1_dt__update__tmp_h0_).phase, d_2_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, (d_1_dt__update__tmp_h0_).brakeUntil, (d_1_dt__update__tmp_h0_).latchedAt)
-                            return iife3_(_pat_let19_0)
+                                return State_State((d_1_dt__update__tmp_h0_).phase, d_2_dt__update_hreason_h0_, (d_1_dt__update__tmp_h0_).yawLock, (d_1_dt__update__tmp_h0_).lastVn, (d_1_dt__update__tmp_h0_).lastVe, (d_1_dt__update__tmp_h0_).lastT, (d_1_dt__update__tmp_h0_).hasLast, (d_1_dt__update__tmp_h0_).brakeUntil, (d_1_dt__update__tmp_h0_).latchedAt, (d_1_dt__update__tmp_h0_).altLock)
+                            return iife3_(_pat_let23_0)
                         return iife2_(Reason_NotReady((d_0_prob_).value))
-                    return iife1_(_pat_let18_0)
+                    return iife1_(_pat_let22_0)
                 return (iife0_(s), Out_Out(Phase_Standby(), Option_None(), Reason_NotReady((d_0_prob_).value), Option_None()))
             elif True:
-                d_3_shadow_ = (Option_Some(default__.ComputeCmd(s, now, v, (req).value, L, (v).yaw)) if ((req).is_Some) and (default__.Fresh((req).value, now, L)) else Option_None())
-                def iife4_(_pat_let20_0):
+                d_3_shadow_ = (Option_Some(default__.ComputeCmd(default__.ShadowState(s, v, L), now, v, (req).value, L, (v).yaw)) if ((req).is_Some) and (default__.Fresh((req).value, now, L)) else Option_None())
+                def iife4_(_pat_let24_0):
                     def iife5_(d_4_dt__update__tmp_h1_):
-                        def iife6_(_pat_let21_0):
+                        def iife6_(_pat_let25_0):
                             def iife7_(d_5_dt__update_hreason_h1_):
-                                return State_State((d_4_dt__update__tmp_h1_).phase, d_5_dt__update_hreason_h1_, (d_4_dt__update__tmp_h1_).yawLock, (d_4_dt__update__tmp_h1_).lastVn, (d_4_dt__update__tmp_h1_).lastVe, (d_4_dt__update__tmp_h1_).lastT, (d_4_dt__update__tmp_h1_).hasLast, (d_4_dt__update__tmp_h1_).brakeUntil, (d_4_dt__update__tmp_h1_).latchedAt)
-                            return iife7_(_pat_let21_0)
+                                return State_State((d_4_dt__update__tmp_h1_).phase, d_5_dt__update_hreason_h1_, (d_4_dt__update__tmp_h1_).yawLock, (d_4_dt__update__tmp_h1_).lastVn, (d_4_dt__update__tmp_h1_).lastVe, (d_4_dt__update__tmp_h1_).lastT, (d_4_dt__update__tmp_h1_).hasLast, (d_4_dt__update__tmp_h1_).brakeUntil, (d_4_dt__update__tmp_h1_).latchedAt, (d_4_dt__update__tmp_h1_).altLock)
+                            return iife7_(_pat_let25_0)
                         return iife6_(Reason_Ready())
-                    return iife5_(_pat_let20_0)
+                    return iife5_(_pat_let24_0)
                 return (iife4_(s), Out_Out(Phase_Standby(), Option_Some(Command_Command(0, 0, 0, (v).yaw)), Reason_Ready(), d_3_shadow_))
         elif (d_0_prob_).is_Some:
             return default__.Latch(s, now, Reason_NoConsent((d_0_prob_).value))
+        elif ((s).reason) != (Reason_Ready()):
+            return default__.Latch(s, now, Reason_EngagedBeforeReady())
         elif True:
-            def iife8_(_pat_let22_0):
-                def iife9_(d_6_dt__update__tmp_h2_):
-                    def iife10_(_pat_let23_0):
-                        def iife11_(d_7_dt__update_hhasLast_h0_):
-                            def iife12_(_pat_let24_0):
-                                def iife13_(d_8_dt__update_hlastT_h0_):
-                                    def iife14_(_pat_let25_0):
-                                        def iife15_(d_9_dt__update_hlastVe_h0_):
-                                            def iife16_(_pat_let26_0):
-                                                def iife17_(d_10_dt__update_hlastVn_h0_):
-                                                    def iife18_(_pat_let27_0):
-                                                        def iife19_(d_11_dt__update_hyawLock_h0_):
-                                                            def iife20_(_pat_let28_0):
-                                                                def iife21_(d_12_dt__update_hreason_h2_):
-                                                                    def iife22_(_pat_let29_0):
-                                                                        def iife23_(d_13_dt__update_hphase_h0_):
-                                                                            return State_State(d_13_dt__update_hphase_h0_, d_12_dt__update_hreason_h2_, d_11_dt__update_hyawLock_h0_, d_10_dt__update_hlastVn_h0_, d_9_dt__update_hlastVe_h0_, d_8_dt__update_hlastT_h0_, d_7_dt__update_hhasLast_h0_, (d_6_dt__update__tmp_h2_).brakeUntil, (d_6_dt__update__tmp_h2_).latchedAt)
-                                                                        return iife23_(_pat_let29_0)
-                                                                    return iife22_(Phase_Active())
-                                                                return iife21_(_pat_let28_0)
-                                                            return iife20_(Reason_PilotEngaged())
-                                                        return iife19_(_pat_let27_0)
-                                                    return iife18_((pat_let_tv3_).yaw)
-                                                return iife17_(_pat_let26_0)
-                                            return iife16_((pat_let_tv2_).velN)
-                                        return iife15_(_pat_let25_0)
-                                    return iife14_((pat_let_tv1_).velE)
-                                return iife13_(_pat_let24_0)
-                            return iife12_(pat_let_tv0_)
-                        return iife11_(_pat_let23_0)
-                    return iife10_(True)
-                return iife9_(_pat_let22_0)
-            return default__.StepActive(iife8_(s), now, v, req, L)
+            return default__.StepActive(default__.Engaged(s, now, v, L), now, v, req, L)
 
     @staticmethod
     def Step(s, now, v, req, L):
@@ -318,62 +371,62 @@ class default__:
             if (((s).phase) == (Phase_Active())) or (((s).phase) == (Phase_Braking())):
                 return default__.Latch(s, now, Reason_HeartbeatLost())
             elif True:
-                def iife0_(_pat_let30_0):
+                def iife0_(_pat_let26_0):
                     def iife1_(d_0_dt__update__tmp_h0_):
-                        def iife2_(_pat_let31_0):
+                        def iife2_(_pat_let27_0):
                             def iife3_(d_1_dt__update_hreason_h0_):
-                                return State_State((d_0_dt__update__tmp_h0_).phase, d_1_dt__update_hreason_h0_, (d_0_dt__update__tmp_h0_).yawLock, (d_0_dt__update__tmp_h0_).lastVn, (d_0_dt__update__tmp_h0_).lastVe, (d_0_dt__update__tmp_h0_).lastT, (d_0_dt__update__tmp_h0_).hasLast, (d_0_dt__update__tmp_h0_).brakeUntil, (d_0_dt__update__tmp_h0_).latchedAt)
-                            return iife3_(_pat_let31_0)
+                                return State_State((d_0_dt__update__tmp_h0_).phase, d_1_dt__update_hreason_h0_, (d_0_dt__update__tmp_h0_).yawLock, (d_0_dt__update__tmp_h0_).lastVn, (d_0_dt__update__tmp_h0_).lastVe, (d_0_dt__update__tmp_h0_).lastT, (d_0_dt__update__tmp_h0_).hasLast, (d_0_dt__update__tmp_h0_).brakeUntil, (d_0_dt__update__tmp_h0_).latchedAt, (d_0_dt__update__tmp_h0_).altLock)
+                            return iife3_(_pat_let27_0)
                         return iife2_(Reason_HeartbeatLost())
-                    return iife1_(_pat_let30_0)
+                    return iife1_(_pat_let26_0)
                 return (iife0_(s), Out_Out((s).phase, Option_None(), Reason_HeartbeatLost(), Option_None()))
         elif not((v).armed):
-            def iife4_(_pat_let32_0):
+            def iife4_(_pat_let28_0):
                 def iife5_(d_3_dt__update__tmp_h1_):
-                    def iife6_(_pat_let33_0):
+                    def iife6_(_pat_let29_0):
                         def iife7_(d_4_dt__update_hhasLast_h0_):
-                            def iife8_(_pat_let34_0):
+                            def iife8_(_pat_let30_0):
                                 def iife9_(d_5_dt__update_hreason_h1_):
-                                    def iife10_(_pat_let35_0):
+                                    def iife10_(_pat_let31_0):
                                         def iife11_(d_6_dt__update_hphase_h0_):
-                                            return State_State(d_6_dt__update_hphase_h0_, d_5_dt__update_hreason_h1_, (d_3_dt__update__tmp_h1_).yawLock, (d_3_dt__update__tmp_h1_).lastVn, (d_3_dt__update__tmp_h1_).lastVe, (d_3_dt__update__tmp_h1_).lastT, d_4_dt__update_hhasLast_h0_, (d_3_dt__update__tmp_h1_).brakeUntil, (d_3_dt__update__tmp_h1_).latchedAt)
-                                        return iife11_(_pat_let35_0)
+                                            return State_State(d_6_dt__update_hphase_h0_, d_5_dt__update_hreason_h1_, (d_3_dt__update__tmp_h1_).yawLock, (d_3_dt__update__tmp_h1_).lastVn, (d_3_dt__update__tmp_h1_).lastVe, (d_3_dt__update__tmp_h1_).lastT, d_4_dt__update_hhasLast_h0_, (d_3_dt__update__tmp_h1_).brakeUntil, (d_3_dt__update__tmp_h1_).latchedAt, (d_3_dt__update__tmp_h1_).altLock)
+                                        return iife11_(_pat_let31_0)
                                     return iife10_(Phase_Disarmed())
-                                return iife9_(_pat_let34_0)
+                                return iife9_(_pat_let30_0)
                             return iife8_(Reason_DisarmedNow())
-                        return iife7_(_pat_let33_0)
+                        return iife7_(_pat_let29_0)
                     return iife6_(False)
-                return iife5_(_pat_let32_0)
+                return iife5_(_pat_let28_0)
             d_2_s2_ = iife4_(s)
             return (d_2_s2_, Out_Out(Phase_Disarmed(), Option_None(), Reason_DisarmedNow(), Option_None()))
         elif True:
-            def iife12_(_pat_let36_0):
+            def iife12_(_pat_let32_0):
                 def iife13_(d_8_dt__update__tmp_h2_):
-                    def iife14_(_pat_let37_0):
+                    def iife14_(_pat_let33_0):
                         def iife15_(d_9_dt__update_hreason_h2_):
-                            def iife16_(_pat_let38_0):
+                            def iife16_(_pat_let34_0):
                                 def iife17_(d_10_dt__update_hphase_h1_):
-                                    return State_State(d_10_dt__update_hphase_h1_, d_9_dt__update_hreason_h2_, (d_8_dt__update__tmp_h2_).yawLock, (d_8_dt__update__tmp_h2_).lastVn, (d_8_dt__update__tmp_h2_).lastVe, (d_8_dt__update__tmp_h2_).lastT, (d_8_dt__update__tmp_h2_).hasLast, (d_8_dt__update__tmp_h2_).brakeUntil, (d_8_dt__update__tmp_h2_).latchedAt)
-                                return iife17_(_pat_let38_0)
+                                    return State_State(d_10_dt__update_hphase_h1_, d_9_dt__update_hreason_h2_, (d_8_dt__update__tmp_h2_).yawLock, (d_8_dt__update__tmp_h2_).lastVn, (d_8_dt__update__tmp_h2_).lastVe, (d_8_dt__update__tmp_h2_).lastT, (d_8_dt__update__tmp_h2_).hasLast, (d_8_dt__update__tmp_h2_).brakeUntil, (d_8_dt__update__tmp_h2_).latchedAt, (d_8_dt__update__tmp_h2_).altLock)
+                                return iife17_(_pat_let34_0)
                             return iife16_(Phase_Standby())
-                        return iife15_(_pat_let37_0)
+                        return iife15_(_pat_let33_0)
                     return iife14_(Reason_Armed())
-                return iife13_(_pat_let36_0)
+                return iife13_(_pat_let32_0)
             d_7_s1_ = (iife12_(s) if ((s).phase) == (Phase_Disarmed()) else s)
             if ((d_7_s1_).phase) == (Phase_Latched()):
-                if (((L).allowReengage) and (not((v).offboard))) and (((now) - ((d_7_s1_).latchedAt)) >= ((L).reengageDelay)):
-                    def iife18_(_pat_let39_0):
+                if default__.ReengageDue(d_7_s1_, now, v, L):
+                    def iife18_(_pat_let35_0):
                         def iife19_(d_11_dt__update__tmp_h3_):
-                            def iife20_(_pat_let40_0):
+                            def iife20_(_pat_let36_0):
                                 def iife21_(d_12_dt__update_hreason_h3_):
-                                    def iife22_(_pat_let41_0):
+                                    def iife22_(_pat_let37_0):
                                         def iife23_(d_13_dt__update_hphase_h2_):
-                                            return State_State(d_13_dt__update_hphase_h2_, d_12_dt__update_hreason_h3_, (d_11_dt__update__tmp_h3_).yawLock, (d_11_dt__update__tmp_h3_).lastVn, (d_11_dt__update__tmp_h3_).lastVe, (d_11_dt__update__tmp_h3_).lastT, (d_11_dt__update__tmp_h3_).hasLast, (d_11_dt__update__tmp_h3_).brakeUntil, (d_11_dt__update__tmp_h3_).latchedAt)
-                                        return iife23_(_pat_let41_0)
+                                            return State_State(d_13_dt__update_hphase_h2_, d_12_dt__update_hreason_h3_, (d_11_dt__update__tmp_h3_).yawLock, (d_11_dt__update__tmp_h3_).lastVn, (d_11_dt__update__tmp_h3_).lastVe, (d_11_dt__update__tmp_h3_).lastT, (d_11_dt__update__tmp_h3_).hasLast, (d_11_dt__update__tmp_h3_).brakeUntil, (d_11_dt__update__tmp_h3_).latchedAt, (d_11_dt__update__tmp_h3_).altLock)
+                                        return iife23_(_pat_let37_0)
                                     return iife22_(Phase_Standby())
-                                return iife21_(_pat_let40_0)
+                                return iife21_(_pat_let36_0)
                             return iife20_(Reason_Reengage())
-                        return iife19_(_pat_let39_0)
+                        return iife19_(_pat_let35_0)
                     return default__.StepStandby(iife18_(d_7_s1_), now, v, req, L)
                 elif True:
                     return (d_7_s1_, Out_Out(Phase_Latched(), Option_None(), (d_7_s1_).reason, Option_None()))
@@ -386,7 +439,40 @@ class default__:
 
     @staticmethod
     def SafetyOverride(s, now, v, L):
-        return ((((not(default__.LinkFresh(v, L))) or (not((v).armed))) or (((s).phase) == (Phase_Braking()))) or ((((s).phase) == (Phase_Latched())) and (not((((L).allowReengage) and (not((v).offboard))) and (((now) - ((s).latchedAt)) >= ((L).reengageDelay)))))) or ((((s).phase) == (Phase_Active())) and ((not((v).offboard)) or ((default__.Health(v, L)).is_Some)))
+        return ((((not(default__.LinkFresh(v, L))) or (not((v).armed))) or (((s).phase) == (Phase_Braking()))) or ((((s).phase) == (Phase_Latched())) and (not(default__.ReengageDue(s, now, v, L))))) or ((((s).phase) == (Phase_Active())) and (((not((v).offboard)) or (default__.Steering(v, L))) or ((default__.Health(v, L)).is_Some)))
+
+    @staticmethod
+    def Waiting(s):
+        return (((s).phase) == (Phase_Disarmed())) or (((s).phase) == (Phase_Standby()))
+
+    @staticmethod
+    def WasReady(s):
+        return (((s).phase) == (Phase_Standby())) and (((s).reason) == (Reason_Ready()))
+
+    @staticmethod
+    def FreshReq(req, now, L):
+        return ((req).is_Some) and (default__.Fresh((req).value, now, L))
+
+    @staticmethod
+    def Commands(s, now, v, L):
+        def lambda0_():
+            source0_ = (s).phase
+            if True:
+                if source0_.is_Disarmed:
+                    return (default__.Healthy(v, L)) and (not((v).offboard))
+            if True:
+                if source0_.is_Standby:
+                    return (default__.Healthy(v, L)) and ((not((v).offboard)) or ((((s).reason) == (Reason_Ready())) and (not(default__.Steering(v, L)))))
+            if True:
+                if source0_.is_Active:
+                    return ((v).offboard) and (not(default__.Steering(v, L)))
+            if True:
+                if source0_.is_Braking:
+                    return ((v).offboard) and (default__.BrakeWindow(s, now, L))
+            if True:
+                return (default__.ReengageDue(s, now, v, L)) and (default__.Healthy(v, L))
+
+        return ((default__.LinkFresh(v, L)) and ((v).armed)) and (lambda0_())
 
     @_dafny.classproperty
     def MAX__POS__MM(instance):
@@ -400,6 +486,12 @@ class default__:
     @_dafny.classproperty
     def FUTURE__TOLERANCE__MS(instance):
         return 50
+    @_dafny.classproperty
+    def STICK__TAKEOVER(instance):
+        return 300
+    @_dafny.classproperty
+    def STICK__DEAD(instance):
+        return 200
 
 class Option:
     @classmethod
@@ -500,7 +592,7 @@ class Phase_Latched(Phase, NamedTuple('Latched', [])):
 class HealthProblem:
     @_dafny.classproperty
     def AllSingletonConstructors(cls):
-        return [HealthProblem_PosInvalid(), HealthProblem_NotInAir(), HealthProblem_BatteryLow(), HealthProblem_OutsideFence(), HealthProblem_AltitudeOutOfBand()]
+        return [HealthProblem_PosInvalid(), HealthProblem_NotInAir(), HealthProblem_BatteryLow(), HealthProblem_OutsideFence(), HealthProblem_AltitudeOutOfBand(), HealthProblem_StickStale()]
     @classmethod
     def default(cls, ):
         return lambda: HealthProblem_PosInvalid()
@@ -521,6 +613,9 @@ class HealthProblem:
     @property
     def is_AltitudeOutOfBand(self) -> bool:
         return isinstance(self, HealthProblem_AltitudeOutOfBand)
+    @property
+    def is_StickStale(self) -> bool:
+        return isinstance(self, HealthProblem_StickStale)
 
 class HealthProblem_PosInvalid(HealthProblem, NamedTuple('PosInvalid', [])):
     def __dafnystr__(self) -> str:
@@ -559,6 +654,14 @@ class HealthProblem_AltitudeOutOfBand(HealthProblem, NamedTuple('AltitudeOutOfBa
         return f'SafetyCore.HealthProblem.AltitudeOutOfBand'
     def __eq__(self, __o: object) -> bool:
         return isinstance(__o, HealthProblem_AltitudeOutOfBand)
+    def __hash__(self) -> int:
+        return super().__hash__()
+
+class HealthProblem_StickStale(HealthProblem, NamedTuple('StickStale', [])):
+    def __dafnystr__(self) -> str:
+        return f'SafetyCore.HealthProblem.StickStale'
+    def __eq__(self, __o: object) -> bool:
+        return isinstance(__o, HealthProblem_StickStale)
     def __hash__(self) -> int:
         return super().__hash__()
 
@@ -611,6 +714,12 @@ class Reason:
     @property
     def is_Reengage(self) -> bool:
         return isinstance(self, Reason_Reengage)
+    @property
+    def is_EngagedBeforeReady(self) -> bool:
+        return isinstance(self, Reason_EngagedBeforeReady)
+    @property
+    def is_PilotSticks(self) -> bool:
+        return isinstance(self, Reason_PilotSticks)
 
 class Reason_Start(Reason, NamedTuple('Start', [])):
     def __dafnystr__(self) -> str:
@@ -724,22 +833,38 @@ class Reason_Reengage(Reason, NamedTuple('Reengage', [])):
     def __hash__(self) -> int:
         return super().__hash__()
 
+class Reason_EngagedBeforeReady(Reason, NamedTuple('EngagedBeforeReady', [])):
+    def __dafnystr__(self) -> str:
+        return f'SafetyCore.Reason.EngagedBeforeReady'
+    def __eq__(self, __o: object) -> bool:
+        return isinstance(__o, Reason_EngagedBeforeReady)
+    def __hash__(self) -> int:
+        return super().__hash__()
+
+class Reason_PilotSticks(Reason, NamedTuple('PilotSticks', [])):
+    def __dafnystr__(self) -> str:
+        return f'SafetyCore.Reason.PilotSticks'
+    def __eq__(self, __o: object) -> bool:
+        return isinstance(__o, Reason_PilotSticks)
+    def __hash__(self) -> int:
+        return super().__hash__()
+
 
 class Vehicle:
     @classmethod
     def default(cls, ):
-        return lambda: Vehicle_Vehicle(int(0), int(0), False, False, False, False, int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), False)
+        return lambda: Vehicle_Vehicle(int(0), int(0), False, False, False, False, int(0), int(0), int(0), int(0), int(0), int(0), int(0), int(0), False, int(0), int(0), int(0))
     def __ne__(self, __o: object) -> bool:
         return not self.__eq__(__o)
     @property
     def is_Vehicle(self) -> bool:
         return isinstance(self, Vehicle_Vehicle)
 
-class Vehicle_Vehicle(Vehicle, NamedTuple('Vehicle', [('heartbeatAge', Any), ('posAge', Any), ('homeKnown', Any), ('armed', Any), ('inAir', Any), ('offboard', Any), ('posN', Any), ('posE', Any), ('alt', Any), ('velN', Any), ('velE', Any), ('yaw', Any), ('batteryPct', Any), ('batteryAge', Any), ('batteryWarn', Any)])):
+class Vehicle_Vehicle(Vehicle, NamedTuple('Vehicle', [('heartbeatAge', Any), ('posAge', Any), ('homeKnown', Any), ('armed', Any), ('inAir', Any), ('offboard', Any), ('posN', Any), ('posE', Any), ('alt', Any), ('velN', Any), ('velE', Any), ('yaw', Any), ('batteryPct', Any), ('batteryAge', Any), ('batteryWarn', Any), ('stickZ', Any), ('stickMove', Any), ('stickAge', Any)])):
     def __dafnystr__(self) -> str:
-        return f'SafetyCore.Vehicle.Vehicle({_dafny.string_of(self.heartbeatAge)}, {_dafny.string_of(self.posAge)}, {_dafny.string_of(self.homeKnown)}, {_dafny.string_of(self.armed)}, {_dafny.string_of(self.inAir)}, {_dafny.string_of(self.offboard)}, {_dafny.string_of(self.posN)}, {_dafny.string_of(self.posE)}, {_dafny.string_of(self.alt)}, {_dafny.string_of(self.velN)}, {_dafny.string_of(self.velE)}, {_dafny.string_of(self.yaw)}, {_dafny.string_of(self.batteryPct)}, {_dafny.string_of(self.batteryAge)}, {_dafny.string_of(self.batteryWarn)})'
+        return f'SafetyCore.Vehicle.Vehicle({_dafny.string_of(self.heartbeatAge)}, {_dafny.string_of(self.posAge)}, {_dafny.string_of(self.homeKnown)}, {_dafny.string_of(self.armed)}, {_dafny.string_of(self.inAir)}, {_dafny.string_of(self.offboard)}, {_dafny.string_of(self.posN)}, {_dafny.string_of(self.posE)}, {_dafny.string_of(self.alt)}, {_dafny.string_of(self.velN)}, {_dafny.string_of(self.velE)}, {_dafny.string_of(self.yaw)}, {_dafny.string_of(self.batteryPct)}, {_dafny.string_of(self.batteryAge)}, {_dafny.string_of(self.batteryWarn)}, {_dafny.string_of(self.stickZ)}, {_dafny.string_of(self.stickMove)}, {_dafny.string_of(self.stickAge)})'
     def __eq__(self, __o: object) -> bool:
-        return isinstance(__o, Vehicle_Vehicle) and self.heartbeatAge == __o.heartbeatAge and self.posAge == __o.posAge and self.homeKnown == __o.homeKnown and self.armed == __o.armed and self.inAir == __o.inAir and self.offboard == __o.offboard and self.posN == __o.posN and self.posE == __o.posE and self.alt == __o.alt and self.velN == __o.velN and self.velE == __o.velE and self.yaw == __o.yaw and self.batteryPct == __o.batteryPct and self.batteryAge == __o.batteryAge and self.batteryWarn == __o.batteryWarn
+        return isinstance(__o, Vehicle_Vehicle) and self.heartbeatAge == __o.heartbeatAge and self.posAge == __o.posAge and self.homeKnown == __o.homeKnown and self.armed == __o.armed and self.inAir == __o.inAir and self.offboard == __o.offboard and self.posN == __o.posN and self.posE == __o.posE and self.alt == __o.alt and self.velN == __o.velN and self.velE == __o.velE and self.yaw == __o.yaw and self.batteryPct == __o.batteryPct and self.batteryAge == __o.batteryAge and self.batteryWarn == __o.batteryWarn and self.stickZ == __o.stickZ and self.stickMove == __o.stickMove and self.stickAge == __o.stickAge
     def __hash__(self) -> int:
         return super().__hash__()
 
@@ -785,18 +910,18 @@ class Command_Command(Command, NamedTuple('Command', [('vn', Any), ('ve', Any), 
 class State:
     @classmethod
     def default(cls, ):
-        return lambda: State_State(Phase.default()(), Reason.default()(), int(0), int(0), int(0), int(0), False, int(0), int(0))
+        return lambda: State_State(Phase.default()(), Reason.default()(), int(0), int(0), int(0), int(0), False, int(0), int(0), int(0))
     def __ne__(self, __o: object) -> bool:
         return not self.__eq__(__o)
     @property
     def is_State(self) -> bool:
         return isinstance(self, State_State)
 
-class State_State(State, NamedTuple('State', [('phase', Any), ('reason', Any), ('yawLock', Any), ('lastVn', Any), ('lastVe', Any), ('lastT', Any), ('hasLast', Any), ('brakeUntil', Any), ('latchedAt', Any)])):
+class State_State(State, NamedTuple('State', [('phase', Any), ('reason', Any), ('yawLock', Any), ('lastVn', Any), ('lastVe', Any), ('lastT', Any), ('hasLast', Any), ('brakeUntil', Any), ('latchedAt', Any), ('altLock', Any)])):
     def __dafnystr__(self) -> str:
-        return f'SafetyCore.State.State({_dafny.string_of(self.phase)}, {_dafny.string_of(self.reason)}, {_dafny.string_of(self.yawLock)}, {_dafny.string_of(self.lastVn)}, {_dafny.string_of(self.lastVe)}, {_dafny.string_of(self.lastT)}, {_dafny.string_of(self.hasLast)}, {_dafny.string_of(self.brakeUntil)}, {_dafny.string_of(self.latchedAt)})'
+        return f'SafetyCore.State.State({_dafny.string_of(self.phase)}, {_dafny.string_of(self.reason)}, {_dafny.string_of(self.yawLock)}, {_dafny.string_of(self.lastVn)}, {_dafny.string_of(self.lastVe)}, {_dafny.string_of(self.lastT)}, {_dafny.string_of(self.hasLast)}, {_dafny.string_of(self.brakeUntil)}, {_dafny.string_of(self.latchedAt)}, {_dafny.string_of(self.altLock)})'
     def __eq__(self, __o: object) -> bool:
-        return isinstance(__o, State_State) and self.phase == __o.phase and self.reason == __o.reason and self.yawLock == __o.yawLock and self.lastVn == __o.lastVn and self.lastVe == __o.lastVe and self.lastT == __o.lastT and self.hasLast == __o.hasLast and self.brakeUntil == __o.brakeUntil and self.latchedAt == __o.latchedAt
+        return isinstance(__o, State_State) and self.phase == __o.phase and self.reason == __o.reason and self.yawLock == __o.yawLock and self.lastVn == __o.lastVn and self.lastVe == __o.lastVe and self.lastT == __o.lastT and self.hasLast == __o.hasLast and self.brakeUntil == __o.brakeUntil and self.latchedAt == __o.latchedAt and self.altLock == __o.altLock
     def __hash__(self) -> int:
         return super().__hash__()
 

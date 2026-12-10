@@ -8,7 +8,7 @@ What the project is and how it is laid out: [README.md](README.md). Read that fi
 
 - Branch **`dafny-safety-core`**, open PR: hello-osy/2026-2nd-drone-team-project#1 (into `main`).
 - Latest commits: `21d2085` tracker switched to YOLO real_v2. `21710da` one down camera owned by the tracker, real-footage YOLO, soft vertical acceleration.
-- Build and tests were green when this was written: Dafny 70 verified, unit 33, integration 2, fault_injection 17, timing 1.
+- Build and tests were green when this was written: Dafny 174 verified (2026-12-09, after the functional-specification pass), unit 61, integration 2, fault_injection 17, timing 1.
 - **Current goal (the user's words):** "이제는 그냥 실내에서 나는지 안 나는지만 보면 될 듯" — focus on whether the drone flies indoors (stage 3 hover). Ball tracking polish comes later.
 
 ## 2. Build, test, deploy
@@ -36,11 +36,11 @@ PD_PYTHON=not_safety_critical/concept_design/.venv/bin/python bash tests/run.sh
 - **Link:** Jetson ↔ Pixhawk over TELEM2 (MAVLink 921600). QGC ↔ Pixhawk over a 433 MHz telemetry radio (TELEM1).
 - **Down camera (the only camera):** Innomaker U20CAM-1080p, used at 640x480. Device path `/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0`. It is mounted rotated, so the tracker rotates every frame **90° left (`rotation_deg = 270`)**.
   - Manual-focus lens.
-  - `hfov_rad = 1.2` is a **placeholder**. Measure it across the rotated frame (480 px wide).
-- **Tracker owns the camera.** V4L2 allows one streaming process, so `pd_tracker` opens it and serves everything else over HTTP on :8080:
-  - `/down.mjpg` (annotated)
-  - `/raw.mjpg`
-  - `/snapshot.jpg`
+  - `hfov_rad = 0.85` (48.9°), measured 2026-12-09 across the rotated frame (480 px wide): an A4 sheet at 43 cm.
+- **Tracker owns the camera.** V4L2 allows one streaming process, so `pd_tracker` opens it and hands frames out itself:
+  - **Live video goes to QGC** (2026-12-06): annotated down camera, H.264 or H.265 (`stream_codec`) over RTP/UDP to `stream_host:5600`, encoded by a separate `gst-launch-1.0` process (x264/x265 on the CPU; the Orin Nano has no hardware encoder). Start with `tracker.sh --stream-host <laptop IPv4>`. In QGC: Application Settings → Video → UDP h.264 (or h.265), port 5600. The MJPEG endpoints are gone.
+  - The laptop needs an IPv4 address the Jetson can reach. On campus Wi-Fi (172.17.x) the Jetson's `docker0` route (172.17.0.0/16) swallows those packets: fix Docker's subnet before using Wi-Fi. On the cable, give the Mac `192.168.100.x` (the Jetson has 192.168.100.10).
+  - HTTP :8080 keeps `/snapshot.jpg` and the page
   - `/health`, which includes `camera_error`. If another process holds the camera, the error names its pid.
   - `CaptureSource` retries every 1 s and reopens after 20 failed reads. A second tracker refuses cleanly because the port is taken.
 - **FC parameters right now:** the **outdoor** param set, plus `MPC_ACC_UP_MAX = MPC_ACC_DOWN_MAX = 2.0` (written 2026-12-06), and `BAT1_V_DIV = 18.50` (calibrated 2026-12-05).
@@ -73,7 +73,6 @@ Full list: [flight_indoor/docs/checklist.md](not_safety_critical/flight_indoor/d
 Also open:
 
 - The BEC bench test (V_fail) in hardware.md §2, unless it is already done. Ask the user.
-- Measure `hfov_rad`.
 - Test YOLO on a **real** ball under the camera.
 
 ## 5. YOLO ball detector
