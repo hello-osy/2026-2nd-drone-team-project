@@ -77,7 +77,7 @@ Also open:
 
 ## 5. YOLO ball detector
 
-- **In use:** `not_safety_critical/concept_design/models/soccer_yolo_real_v2.pt`, YOLO11n fine-tuned. Provenance, sha256 and metrics are in the matching `.json`.
+- **In use (since 2026-12-10):** `not_safety_critical/concept_design/models/soccer_yolo_261210_ft_r2.pt`, YOLO11n fine-tuned, supplied by the user (640x640 input, class `soccer_ball`). Before that: `soccer_yolo_real_v2.pt`, still in the folder. Provenance, sha256 and metrics are in the matching `.json`.
   - Unit tests check that the weights sha and `imgsz` in `stage.toml` match the json.
   - `imgsz = 640`: at 320, small balls vanish.
 - Runs about **35 ms/frame** on the Jetson GPU at 640.

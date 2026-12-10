@@ -1,0 +1,13 @@
+{
+  "source": "Supplied by the user on 2026-12-10 as soccer_yolo_261210_ft_r2.pt; not trained in this repo. The user's note: changed to take 640x640 input.",
+  "base": "YOLO11n (checkpoint names yolo11n.yaml), fine-tuned from soccer_yolo_261210_ft.pt",
+  "classes": [
+    "soccer_ball"
+  ],
+  "imgsz": 640,
+  "data": "not recorded here (checkpoint names dataset/data_abs.yaml)",
+  "val": "not recorded here; not compared with real_v2 on the real_v2 validation set",
+  "sha256": "7300a507e47be32d2e15fb37e1d6d95144e0dfb1eb1ce160d14ab95b20704f91",
+  "scope": "Not yet validated on a real ball seen from the drone.",
+  "previous": "soccer_yolo_real_v2.pt (kept in this folder)"
+}
