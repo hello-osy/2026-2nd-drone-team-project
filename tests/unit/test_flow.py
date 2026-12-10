@@ -11,8 +11,11 @@ REPO = Path(__file__).resolve().parents[2]
 GEN = REPO / 'generated'
 sys.path.insert(0, str(GEN / 'common' / 'src'))
 
-import cv2                                                  # noqa: E402
-import numpy as np                                          # noqa: E402
+try:                                                        # CI has no OpenCV: skip, like the
+    import cv2                                              # tracker tests in test_bridge_and_configs
+    import numpy as np
+except ImportError:
+    raise unittest.SkipTest('needs OpenCV (tracker venv)')
 
 import pd_safety                                            # noqa: E402,F401 (MAVLink 2 first)
 from pd_safety.config import UDP_DEFAULTS, load_stage       # noqa: E402
