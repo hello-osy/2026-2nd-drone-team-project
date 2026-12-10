@@ -25,7 +25,7 @@ fence_east = [-8.0, 8.0]
 fence_margin = 2.0               # >= GPS error + latency + overshoot: docs/fence-margin.md
 request_timeout = 0.3
 brake_time = 1.5
-min_battery_pct = 50            # > BAT_LOW_THR: tracker hands back before PX4 warns
+min_battery_pct = 30            # > BAT_LOW_THR: tracker hands back before PX4 warns (was 50; relaxed 2026-12-10, see px4-outdoor.params)
 allow_reengage = true            # after a latch: pilot leaves OFFBOARD (Position), 3 s later the supervisor is back in STANDBY
 #                                  and OFFBOARD may be switched on again without landing. Never re-enters by itself
 require_battery = true          # unknown/stale battery data -> brake
@@ -48,7 +48,7 @@ max_age_s = 900
 require_rc = true
 require_gps = true
 min_satellites = 10
-min_battery_pct = 70            # takeoff gate (was 90, lowered 2026-12-09 at the user's request); PX4 warns at 40 %, Return at 30 %
+min_battery_pct = 40            # takeoff gate for the supervisor (90 -> 70 -> 40 at the user's request); PX4 warns at 25 %, Return at 15 %
 
 [tracker]
 down_source = "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-1080p-S1_SN0001-video-index0"   # Innomaker U20CAM, points down (by-id: /dev/videoN can swap on reboot)
