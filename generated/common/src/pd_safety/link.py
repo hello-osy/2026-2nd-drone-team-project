@@ -75,6 +75,7 @@ class Link:
         self.acks = {}
         self.texts = deque(maxlen=50)
         self._next_maint = 0.0
+        self._maint_queue, self._next_cmd = [], 0.0
 
     # ---- receive -------------------------------------------------------------------
     def poll(self, max_msgs=20000):
@@ -195,14 +196,24 @@ class Link:
         self.mav.command_long_send(self.target_system, self.target_component, command, 0, *p)
 
     def maintain(self, now=None):
-        """Re-request telemetry streams and home every few seconds (cheap, idempotent)."""
+        """Re-request telemetry streams and home every few seconds (cheap, idempotent).
+
+        One command per call and at most one every 50 ms: PX4 drops commands that arrive in a
+        burst (found 2026-12-11: of 11 sent at once the last, MANUAL_CONTROL, never took effect
+        and preflight reported no sticks)."""
         now = time.monotonic() if now is None else now
-        if now < self._next_maint:
+        if not self._maint_queue:
+            if now < self._next_maint:
+                return
+            self._next_maint = now + 3.0
+            self._maint_queue = [(m.MAV_CMD_SET_MESSAGE_INTERVAL, msg_id, 1e6 / hz)
+                                 for msg_id, hz in STREAMS.items()]
+            self._maint_queue.append((m.MAV_CMD_REQUEST_MESSAGE, m.MAVLINK_MSG_ID_HOME_POSITION))
+            self._next_cmd = now
+        if now < self._next_cmd:
             return
-        self._next_maint = now + 3.0
-        for msg_id, hz in STREAMS.items():
-            self.command_long(m.MAV_CMD_SET_MESSAGE_INTERVAL, msg_id, 1e6 / hz)
-        self.command_long(m.MAV_CMD_REQUEST_MESSAGE, m.MAVLINK_MSG_ID_HOME_POSITION)
+        self._next_cmd = now + 0.05
+        self.command_long(*self._maint_queue.pop(0))
 
     def send_velocity_ned(self, vn, ve, vd, yaw):
         self.mav.set_position_target_local_ned_send(

@@ -6,6 +6,11 @@ SYS_HITL           0
 
 # --- Power module calibration (same values as indoor once measured) ---
 BAT1_N_CELLS       3       # 3S 5000 mAh
+# 0 % = this voltage per cell UNDER LOAD (PX4 default 3.6). Was 3.7: in the 2026-12-10 flights the
+# pack sagged to 3.75-3.83 V per cell at 15-19 A, read as 6-28 % left, and every flight after
+# the first ended in a battery failsafe while the pack was more than half full. 3.5 V = 10.5 V
+# on 3S: above the 3.3 V working floor and 1.5 V above the Jetson's 9 V minimum input.
+BAT1_V_EMPTY       3.5
 BAT1_V_DIV         18.50   # calibrated 2026-12-05: bench supply 12.01 V vs 11.750 V read at the factory 18.1
 BAT1_A_PER_V       36.36752 # factory value of the power module. Recalibrate after the first flight: x (mAh charged back / mAh PX4 used)
 

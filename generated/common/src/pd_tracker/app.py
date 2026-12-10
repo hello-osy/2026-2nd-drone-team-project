@@ -47,7 +47,7 @@ from pd_tracker.flow import FlowEstimator
 from pd_tracker.record import Recorder
 from pd_tracker.stream import UdpStream
 
-BALL_NAMES = ('sports ball', 'ball', 'soccer ball')
+BALL_NAMES = ('sports ball', 'ball', 'soccer ball', 'soccer_ball')
 
 
 class Shared:
